@@ -72,10 +72,11 @@ Details and fixes: [BUGS_AND_FIXES.md](./BUGS_AND_FIXES.md).
 
 ## Not verified (see VERIFICATION_REPORT.md)
 
+(Sign-in with a real account on the live database was confirmed by the owner on 2026-12-10.)
+
 - A real Windows reboot (simulated by a full stop/cold start; PostgreSQL is set to start
   automatically).
 - Physically switching off Wi-Fi (simulated: API stopped while the browser stayed open,
   and a headless-browser reload with the network fully disabled).
-- Sign-in with the real accounts (tests used generated accounts on copies of the data).
 - The standalone transfer package was not rebuilt or installed on a clean computer.
 - Receipt printing on the physical printer (the print call was verified, not the paper).

@@ -80,13 +80,16 @@ on a plain test server), so the service-worker check was done in headless Edge i
 - Live database row counts after all testing are identical to the pre-work backup in all
   18 tables. No users, passwords or business records were changed.
 
+## Real account
+
+- 2026-12-10: the owner signed in with a real account at http://localhost:5800 on the
+  live database — confirmed working.
+
 ## Not verified
 
 - A real Windows reboot. PostgreSQL is set to Automatic; the app starts with the Desktop
   shortcut, and a full stop → cold start was tested.
 - Turning Wi-Fi off physically (the tests above simulate it more strictly: server down,
   and network fully disabled in the browser).
-- Signing in with the real accounts — please sign in once yourself at
-  http://localhost:5800 to confirm.
 - Printing on the physical receipt printer (the app's print call was verified).
 - Building the standalone transfer package and installing it on a clean computer.
