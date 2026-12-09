@@ -1,5 +1,6 @@
 param(
-  [string]$OutputDirectory = 'C:\CHRISTO-CAFE-Backups',
+  # Default: CHRISTO_CAFE_BACKUP_DIR from the .env file, else C:\CHRISTO-CAFE-Backups.
+  [string]$OutputDirectory,
   [ValidateSet('MANUAL', 'SHIFT_OPEN', 'SHIFT_CLOSE', 'DAILY')]
   [string]$Reason = 'MANUAL',
   [string]$ShiftId,
@@ -16,6 +17,13 @@ if (-not $environmentPath) {
   } else {
     Join-Path $root '.env'
   }
+}
+if (-not $OutputDirectory) {
+  $configured = if (Test-Path -LiteralPath $environmentPath) {
+    Get-Content -LiteralPath $environmentPath | Where-Object { $_ -match '^\s*CHRISTO_CAFE_BACKUP_DIR\s*=' } |
+      ForEach-Object { ($_ -split '=', 2)[1].Trim().Trim('"', "'") } | Select-Object -Last 1
+  }
+  $OutputDirectory = if ($configured) { $configured } else { 'C:\CHRISTO-CAFE-Backups' }
 }
 $mutex = [Threading.Mutex]::new($false, 'Local\ChristoCafeBackup')
 $mutexAcquired = $false

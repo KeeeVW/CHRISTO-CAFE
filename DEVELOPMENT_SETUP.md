@@ -36,13 +36,16 @@ corepack pnpm install --offline --frozen-lockfile
 
 `scripts\Setup-ChristoCafe.ps1 -Offline` performs the version, local database, dependency, and Prisma checks without intentionally contacting a package registry.
 
-## Production preview and process management
+## Production run and process management
 
-Run `start.bat` to check PostgreSQL and database authentication, build missing production assets, start the API and frontend on loopback ports 3100 and 5800, and verify the frontend API proxy. The launcher avoids duplicate service instances and does not stop unknown port owners.
+After `corepack pnpm build`, run `Start-ChristoCafe.ps1` (`start.bat`, or the Desktop shortcut). It checks PostgreSQL and database authentication and that the build exists, starts the API (`127.0.0.1:3100`) and web server (`localhost:5800`), verifies health, and opens the app. It reuses healthy servers, never starts duplicates, and never stops or works around a program that holds port 3100 or 5800 — it reports it.
 
-- `stop.bat`: stop only processes recorded by the local application launcher; PostgreSQL remains running.
-- `restart.bat`: stop then start the application processes.
-- `health-check.bat`: check the local PostgreSQL service, authenticated database connection, API, frontend assets, and proxy.
+- `Stop-ChristoCafe.ps1` (`stop.bat`): stops only CHRISTO CAFE's own server processes, identified by their command line; PostgreSQL remains running.
+- `Restart-ChristoCafe.ps1` (`restart.bat`): stop then start.
+- `Check-ChristoCafe.ps1` (`health-check.bat`): read-only PASS/FAIL report of the PostgreSQL service, an authenticated query, API, web page and assets, the `/api` proxy, the sign-in endpoint, port owners and process counts.
+- `corepack pnpm test:e2e`: API end-to-end tests against the separate `christo_cafe_test` database.
+
+Stop the running app before `corepack pnpm dev`, which uses the same ports.
 
 Source launcher logs are under `%LOCALAPPDATA%\ChristoCafe\logs`. Do not change `.env` while the application is running. For a fresh native database installation or data transfer, see [INSTALLATION_GUIDE.md](./INSTALLATION_GUIDE.md) and [OFFLINE_DEPLOYMENT_GUIDE.md](./OFFLINE_DEPLOYMENT_GUIDE.md).
 

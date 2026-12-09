@@ -87,7 +87,7 @@ function isValidMonthValue(value: string): boolean {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
 
-async function loadSales(
+export async function loadSales(
   userId: string,
   role: string,
   filter: SalesFilter = {},
@@ -112,8 +112,20 @@ async function loadSales(
     if (filter.search) params.set('search', filter.search);
     const remote = await api<RemoteSale[]>(`/sales${params.size ? `?${params}` : ''}`);
     const merged = new Map<string, LocalSale>();
+    const remoteLines = (sale: RemoteSale): LocalSale['lines'] => sale.lines.map((line) => ({
+      id: line.id,
+      productId: line.productId,
+      productName: line.productNameSnapshot,
+      optionId: line.optionId ?? null,
+      optionName: line.optionNameSnapshot,
+      quantity: Number(line.quantity),
+      unitPriceMinor: line.unitPriceMinor,
+      lineTotalMinor: line.lineTotalMinor,
+    }));
     await Promise.all(remote.map(async (sale) => {
-      const cached: Partial<LocalSale> = { syncState: 'SYNCED' };
+      // Keep the device copy in step with the server, including the server's
+      // sale line ids (needed to link a return to a line while offline).
+      const cached: Partial<LocalSale> = { syncState: 'SYNCED', receiptNumber: sale.receiptNumber, lines: remoteLines(sale) };
       const shiftNumber = sale.shift?.shiftNumber ?? sale.shiftNumber;
       const shiftName = sale.shift?.shiftName ?? sale.shiftName;
       const cashierName = sale.user?.displayName ?? sale.cashierName;
@@ -132,24 +144,17 @@ async function loadSales(
         shiftName: sale.shift?.shiftName ?? sale.shiftName,
         cashierName: sale.user?.displayName ?? sale.cashierName,
         cashierUsername: sale.user?.username ?? sale.cashierUsername,
-        lines: sale.lines.map((line) => ({
-          id: line.id,
-          productId: line.productId,
-          productName: line.productNameSnapshot,
-          optionId: line.optionId ?? null,
-          optionName: line.optionNameSnapshot,
-          quantity: Number(line.quantity),
-          unitPriceMinor: line.unitPriceMinor,
-          lineTotalMinor: line.lineTotalMinor,
-        })),
+        lines: remoteLines(sale),
       });
     }
     for (const sale of localForUser) {
       const remoteSale = merged.get(sale.id);
+      // The server's record is authoritative once a sale has synced; the device
+      // copy only fills in display details the server response lacks.
       merged.set(sale.id, remoteSale
         ? {
-            ...remoteSale,
             ...sale,
+            ...remoteSale,
             shiftNumber: sale.shiftNumber ?? remoteSale.shiftNumber,
             shiftName: sale.shiftName ?? remoteSale.shiftName,
             cashierName: sale.cashierName ?? remoteSale.cashierName,
@@ -732,8 +737,9 @@ export function ReturnsPage() {
                 setProductId(line?.productId ?? '');
               }}>
                 <option value="">Select the sold line</option>
-                {selectedSale.lines.map((line) => <option key={line.id ?? line.productId} value={line.id ?? ''}>{line.productName} · {line.quantity} × {money(line.unitPriceMinor)}</option>)}
+                {selectedSale.lines.filter((line) => line.id).map((line) => <option key={line.id} value={line.id}>{line.productName} · {line.quantity} × {money(line.unitPriceMinor)}</option>)}
               </Select>
+              {selectedSale.lines.some((line) => !line.id) && <p className="mt-1 text-xs text-cafe-muted">This sale has not reached the local server yet. Its lines can be selected once it has synced.</p>}
               <Input className="mt-2" inputMode="decimal" placeholder="Quantity returned" value={returnedQuantity} onChange={(event) => setReturnedQuantity(event.target.value)} />
             </Field>}
             <Field label="Related product (optional)">

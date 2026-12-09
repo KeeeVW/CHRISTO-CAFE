@@ -1,6 +1,14 @@
 # CHRISTO CAFE Troubleshooting
 
-Run `health-check.bat` first. The check reports PostgreSQL service state, an authenticated database query, API health, frontend assets, and the frontend-to-API proxy.
+Run `health-check.bat` (or `Check-ChristoCafe.ps1` in a source installation) first. The check reports PostgreSQL service state, an authenticated database query, API health, frontend assets, the frontend-to-API proxy, and — in a source installation — who owns ports 3100/5800 and how many CHRISTO CAFE servers are running.
+
+## The app says "Server not responding"
+
+This refers to the local CHRISTO CAFE server on this computer, not the internet; Wi-Fi does not matter. Sales can still be made — they are saved in the browser and sync automatically when the server answers again. Run the check, then restart the app with the Desktop shortcut. Do not clear browser data while records are waiting to sync.
+
+## Old address 127.0.0.1:5800
+
+The app is now opened at `http://localhost:5800`. Browsers keep offline data per address, so if records were saved at `http://127.0.0.1:5800` while the server was down, open that address once while the server runs so they sync.
 
 ## Startup reports that PostgreSQL is missing or stopped
 
@@ -25,8 +33,8 @@ Run `health-check.bat` first. The check reports PostgreSQL service state, an aut
 ## API or frontend does not start
 
 - Check `%ProgramData%\CHRISTO-CAFE\logs` for an installed package or `%LOCALAPPDATA%\ChristoCafe\logs` for a source checkout.
-- Confirm ports `3100` (API) and `5800` (frontend) are available. The launcher reports the owner of a conflicting port and does not terminate an unverified process.
-- For a source checkout, install Node.js 24.19.0, pnpm 12.14.0, local dependencies, and run `scripts\Setup-ChristoCafe.ps1` before `start.bat`.
+- Confirm ports `3100` (API) and `5800` (frontend) are available. The launcher reports the owner of a conflicting port (PID and command line) and does not terminate it or switch ports. Close that program and start again.
+- For a source checkout, install Node.js 24.19.0, pnpm 12.14.0, local dependencies, run `scripts\Setup-ChristoCafe.ps1`, and build once (`corepack pnpm build`) before starting. Logs: `%LOCALAPPDATA%\ChristoCafe\logs\launcher.log`, `api*.log`, `web*.log`.
 - For an installed package, use its bundled runtime and scripts. Do not move `C:\CHRISTO-CAFE` after creating the desktop shortcut.
 
 ## Login is unavailable offline

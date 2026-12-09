@@ -266,6 +266,7 @@ COOKIE_SECURE=false
   $env:CHRISTO_CAFE_ENV_FILE = $environmentPath
   $env:DATABASE_URL = $databaseUrl
   $node = Join-Path $packageRoot 'runtime\node.exe'
+  $env:CHECKPOINT_DISABLE = '1'  # no Prisma update check over the internet
   $prismaCli = Join-Path $packageRoot 'app\node_modules\prisma\build\index.js'
   $schema = Join-Path $packageRoot 'app\prisma\schema.prisma'
   & $node $prismaCli migrate deploy --schema $schema

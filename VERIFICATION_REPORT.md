@@ -1,62 +1,92 @@
-# CHRISTO CAFE Local Runtime Verification
+# CHRISTO CAFE — Verification Report
 
-**Updated:** 2026-11-28 on the existing Windows PC.
+**Updated:** 2026-12-10, on the existing Windows 11 PC (Node 24.19.0, PostgreSQL 16.15
+service `postgresql-x64-16`, Automatic start). Docker Desktop was **not running** during
+any of these tests (no Docker processes; `com.docker.service` stopped).
 
-## Current result
+Only results that were actually executed are listed. Real accounts were never used for
+testing: browser tests ran against a restored copy of the database with generated test
+accounts, and automated tests run against `christo_cafe_test`.
 
-The native PostgreSQL service, API, and frontend are running locally. The current health check reports a healthy PostgreSQL service, successful authenticated query to the application database, healthy API, frontend, and frontend-to-API proxy. PostgreSQL listens on loopback (`127.0.0.1`), and the application uses the local PostgreSQL URL.
+## Automated tests
 
-This does **not** yet prove a successful real-user login, authenticated business workflows, a full Docker-Engine-off run, or a run with internet disconnected. The login and network checks need manual participation as described below.
+| Check | Result |
+| --- | --- |
+| Workspace build (`pnpm -r build`: contracts, API, web) | Passed (web bundle-size warning only) |
+| Lint / type check (API incl. tests, web) | Passed |
+| API unit tests (Jest) | 33 / 33 passed |
+| API end-to-end tests (real app + PostgreSQL `christo_cafe_test`) | 20 / 20 passed |
+| Web unit tests (Vitest) | 66 / 66 passed (12 files) |
+| Prisma migrations on a fresh database; `migrate diff` live DB vs. schema | Applied cleanly; no drift |
 
-## Data and database safety
+End-to-end coverage: health; login success and cookie flags; case/space-insensitive
+username; `127.0.0.1` origin accepted, foreign origin rejected; wrong password / unknown /
+inactive user → identical 401; validation 400s; lockout 429; session restore; logout;
+expired session; cashier blocked from admin endpoints; user list without password hashes;
+deactivation ends sessions; last-admin protection; complete business workflow (see
+[BUGS_AND_FIXES.md](./BUGS_AND_FIXES.md)).
 
-- The verified pre-cutover backup remains at `backups/pre-native-migration/live-20261128-173119/christo-cafe.dump`. SHA-256: `5DF18FA18C2DF31401ED3948745D41A63195089E74607460E4019543AA02BBB0`.
-- PostgreSQL 16.15 runs as the Windows service `postgresql-x64-16`, configured for Automatic startup. A real Windows reboot was not performed, so post-reboot startup has not been observed.
-- The restored database is `christo_cafe`; the existing `christo` role and credential were preserved. No users or passwords were changed.
-- Read-only counts after the start/stop checks remained: 5 users, 180 products, 1 sale, 2 sale lines, 1 shift, 24 categories, 6 inventory items, 1 return, and 3 suppliers. The original Docker database volume was retained. No business records were created or changed during these checks.
+## Startup / shutdown (real scripts on this PC)
 
-## Docker Engine independence
+| Scenario | Result |
+| --- | --- |
+| Cold start (nothing running) | Started, all `Check-ChristoCafe.ps1` checks PASS |
+| Start while running | Both servers reused, no duplicates |
+| Two starts at the same moment | One API + one web process; both launchers exit 0 |
+| API process killed, then start | Only the API restarted; web reused |
+| Stop with an unrelated Node.js process running | Only CHRISTO CAFE processes stopped; the other process kept running |
+| Port 5800 held by another program | Start refused with the program's PID and command line; that program left running; nothing half-started |
+| Launcher output piped by another program | Returns in about 6 s (previously hung) |
+| Desktop shortcut **CHRISTO CAFE** | Works (launcher log confirms reuse of healthy servers) |
+| `Restart-ChristoCafe.ps1` after rebuild | Stop + start OK; all checks PASS |
 
-- The previous runtime's Docker-specific dependency was the Compose database hostname `postgres`. The native `.env` points to PostgreSQL at `127.0.0.1:5432`.
-- The current start, stop, and health scripts use the local PostgreSQL Windows service and local Node/Vite processes. The start path checks already-built files and starts the API/frontend directly; it does not call Docker, Compose, or Corepack. The runtime code uses same-origin `/api` requests. Docker references found in the current source are historical migration/report text, not runtime calls.
-- The CHRISTO CAFE native app passed startup and health checks while the prior app/database containers were stopped. This proves the native run does not need those containers. The Docker Engine itself remained **ON**, so a whole-engine-off success is not claimed.
-- I left seven active Docker containers untouched because stopping the Engine would terminate them: three `ghcr.io/microsoft/mcp-dotnet-samples/awesome-copilot:latest` containers; `ch-cafe-test-26632c74-app-1` and `ch-cafe-test-26632c74-postgres-1` (ports 13100, 15800, 16000); and `dockerproj-backend-1` and `dockerproj-db-1` (ports 3000 and 3307). They are outside the native launcher state. The safe alternative actually tested was to stop only CHRISTO CAFE's prior app/database containers and run the native app with the Engine still available. Full Docker Engine independence remains unverified.
+## Browser tests (built-in browser, copy of the data, test accounts)
 
-## Authentication and offline operation
+All 10 pages opened without errors for the administrator. Cashier saw only the 5 cashier
+pages; `/users` showed "This area is restricted" and the API answered 403. Wrong password
+rejected; sign-out cleared the session (401 afterwards).
 
-- A local invalid sign-in returned HTTP 401 through the frontend proxy. This verifies that the API reached the database and rejected invalid credentials; it is **not** a successful user login.
-- The shared browser is still at `http://127.0.0.1:5800/login`. No password was requested, captured, or reported. Dashboard loading and authenticated API requests remain unverified until an existing account signs in manually.
-- Browser resource inspection of the login page observed requests from the loopback origin only. Source inspection found same-origin API calls and no app-runtime CDN, remote-font, analytics, or external-auth reference. This is a static/source and login-page check, not an offline runtime test.
-- I attempted a controlled test that would temporarily disable the active Wi-Fi adapter and automatically restore it. Automatic command review blocked the elevated adapter-disable command at process creation; no adapter or network setting was changed. Therefore, the application has **not** been tested with internet disconnected.
-- To finish these checks, sign in directly in the shared browser using an existing account, without sending the password here. With the app page open, manually turn Wi-Fi off in Windows Quick Settings for about 30 seconds and reply while it is off; localhost can remain available. The local health check and browser can then be checked during that interval.
+Cashier workflow: opened a shift (automatic pre-shift backup ran), sold two items (cash,
+EGP 140; receipt shown and synced; print call made), reloaded the page (sale still there),
+recorded a sale-linked return (EGP 70) — **this exposed the returns bug that was then
+fixed and retested** — and closed the shift. Administrator: report showed 2 orders,
+EGP 165 revenue, EGP 70 returns, correct per-product lines; CSV export produced the right
+file; shift history listed the closed shift.
 
-## Business workflows
+Console: only expected messages (401 before sign-in, the deliberate 403, 502 while the API
+was intentionally stopped). No Content-Security-Policy violations.
 
-These statuses distinguish automated checks and source inspection from real authenticated browser use. **No login-gated business workflow was exercised in the browser, and no live business mutation was submitted.**
+## Offline / no-internet behaviour
 
-| Workflow | Result | Evidence / limitation |
-|---|---|---|
-| Login, dashboard, authenticated API | Not verified | The invalid-login 401 is not a successful login. Awaiting manual sign-in. |
-| Sales and sale history | Not verified in browser | One existing sale and two sale lines were counted read-only; this is not a sale workflow test. |
-| Products and inventory | Not verified in browser | Product/inventory screens and changes were not exercised. Existing counts were read-only. |
-| Customers | No separate customer registry is implemented | The POS has an optional free-text “Customer / Table Name” field; it is sale metadata, not a customer-management workflow. It was not exercised. |
-| Shifts and cash handling | Not verified in browser | One existing shift was counted read-only; opening, cash recording, and closing were not exercised. |
-| Expenses | Unsupported | The API reports `expenses: supported: false`; expense records are not modeled separately from returns. |
-| Returns | Implemented, not verified in browser | Return UI/API code and one existing record are present; no return was submitted or reviewed through an authenticated session. |
-| Reports | Implemented, not verified in browser | Report UI/API was not opened after authentication. |
-| Printing | Browser print actions are implemented; physical printing unverified | Receipt, shift-report, and report screens call `window.print()`. No print dialog or physical printer/cash drawer was tested. |
+| Check | Result |
+| --- | --- |
+| External requests from the running app | None — every request went to the local origin |
+| External URLs in the built frontend | Only library error-message links and XML namespaces (never fetched); CSP `connect-src 'self'` would block any |
+| API stopped while the app was open | Header "Server not responding"; page reload kept the session; sale saved on the device with a provisional receipt |
+| API started again | Queued sale synced automatically (receipt #2), "0 waiting to sync" |
+| Service worker (headless Microsoft Edge) | Registered and activated; 8 files cached; **full reload with the network disabled still loaded the app**; no CSP violations or console errors |
+| Connectivity no longer tied to Windows network status | Unit tests for the reachability monitor; the app only checks `http://localhost:5800/api/health` |
 
-## Startup and shutdown
+The Claude built-in browser pane cannot run service workers at all (it failed the same way
+on a plain test server), so the service-worker check was done in headless Edge instead.
 
-- Invoked the actual Desktop shortcut `CHRISTO CAFE.lnk`; it started the local API and frontend and opened the application. Repeating start did not create duplicate listeners on ports 3100 and 5800.
-- Invoked the actual Desktop shortcut `Stop CHRISTO CAFE.lnk`; it stopped launcher-owned app processes, cleared the app listeners, and left PostgreSQL running. Repeated stop completed as a no-op. Subsequent start and health checks passed.
-- Hardened [`scripts/Stop-ChristoCafe.ps1`](./scripts/Stop-ChristoCafe.ps1) to skip processes that have already exited and to verify process creation time before stopping a recorded PID. The earlier reported stop failure was traced to a stale `$LASTEXITCODE` in the check harness; the app stop itself had completed. The Desktop stop shortcut was retested after hardening.
-- The app startup path no longer invokes Corepack to auto-build or fetch dependencies. It requires existing production build artifacts and uses the local Node and Vite files.
-- PostgreSQL's Automatic service setting was verified, but Windows reboot behavior remains untested. Database persistence was checked by comparing the read-only row counts after repeated app start/stop cycles; counts remained unchanged.
+## Data safety
 
-## Test layers and prior verification
+- Before work: backup `D:\CHRISTO-CAFE-Backups\manual-20261210-000232`, restore-verified.
+- After work: backup `D:\CHRISTO-CAFE-Backups\manual-20261210-005324`
+  (dump SHA-256 `E3AD243C90254D2CDAFE8925D64C87D2FF6FC0414326AF5990C1AD24C5101297`),
+  restore-verified under both Windows PowerShell 5.1 and PowerShell 7 (18 tables' row
+  counts match).
+- Live database row counts after all testing are identical to the pre-work backup in all
+  18 tables. No users, passwords or business records were changed.
 
-- **Automated tests (previously run):** API 33 passed; frontend 57 passed. Workspace lint, production API/frontend builds, TypeScript contract check, and Prisma schema validation passed. These do not establish end-to-end authenticated workflow success.
-- **Local service/API checks (current):** PostgreSQL service, authenticated database query, API health, frontend health, and frontend API proxy all passed. Invalid login returned 401.
-- **Browser checks (current):** Login page loaded and its observed resources were loopback-only. No successful login or business workflow was tested.
-- **Physical-device checks:** No internet-disconnect interval, Windows reboot, receipt printer, or cash drawer test was completed.
+## Not verified
+
+- A real Windows reboot. PostgreSQL is set to Automatic; the app starts with the Desktop
+  shortcut, and a full stop → cold start was tested.
+- Turning Wi-Fi off physically (the tests above simulate it more strictly: server down,
+  and network fully disabled in the browser).
+- Signing in with the real accounts — please sign in once yourself at
+  http://localhost:5800 to confirm.
+- Printing on the physical receipt printer (the app's print call was verified).
+- Building the standalone transfer package and installing it on a clean computer.

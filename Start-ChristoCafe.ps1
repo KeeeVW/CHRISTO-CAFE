@@ -1,312 +1,230 @@
-param([switch]$NoUi)
+<#
+.SYNOPSIS
+  Starts CHRISTO CAFE on this computer and opens it in the browser.
+
+.DESCRIPTION
+  1. Checks the configuration, Node.js and the local PostgreSQL service/database.
+  2. Reuses CHRISTO CAFE servers that are already running and healthy, so
+     repeated clicks never start duplicates.
+  3. Starts the API (127.0.0.1:3100) and the web server (localhost:5800) as
+     hidden background processes that keep running after this window closes.
+  4. Waits until both answer their health checks, then opens http://localhost:5800.
+
+  A port held by any other program is reported and left alone; ports are never
+  changed silently. No Docker, internet connection or cloud service is used.
+
+.PARAMETER NoBrowser
+  Do not open the browser after a successful start.
+
+.PARAMETER NoUi
+  Report errors in the console instead of a message box (for scripts and tests).
+#>
+param(
+  [switch]$NoBrowser,
+  [switch]$NoUi
+)
 
 $ErrorActionPreference = 'Stop'
-$projectRoot = [IO.Path]::GetFullPath($PSScriptRoot)
-$stateDirectory = Join-Path $env:LOCALAPPDATA 'ChristoCafe'
-$logDirectory = Join-Path $stateDirectory 'logs'
-$statePath = Join-Path $stateDirectory 'services.json'
-$envPath = Join-Path $projectRoot '.env'
-$apiPort = 3100
-$webPort = 5800
+Import-Module (Join-Path $PSScriptRoot 'scripts\lib\ChristoCafe.Runtime.psm1') -Force
+$paths = Get-ChristoCafePaths
 $mutex = $null
 $mutexAcquired = $false
 
-function Write-LauncherLog([string]$Message) {
-  New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-  Add-Content -LiteralPath (Join-Path $logDirectory 'launcher.log') `
-    -Value "[$(Get-Date -Format o)] $Message"
+function Write-Step([string]$Message) {
+  Write-Host "  $Message"
+  Write-ChristoCafeLog $Message
 }
 
-function Show-LauncherError([string]$Message) {
-  try { Write-LauncherLog $Message } catch { Write-Error $_ }
-  if ($NoUi) {
-    Write-Error $Message
-    return
-  }
+function Show-StartupError([string]$Message) {
+  Write-ChristoCafeLog "Startup failed: $Message"
+  Write-Host ''
+  Write-Host "CHRISTO CAFE could not start:`n$Message" -ForegroundColor Red
+  Write-Host "Logs: $($paths.LogDirectory)"
+  if ($NoUi) { return }
   try {
     Add-Type -AssemblyName System.Windows.Forms
-    [System.Windows.Forms.MessageBox]::Show(
-      "$Message`n`nLogs: $logDirectory",
+    [void][System.Windows.Forms.MessageBox]::Show(
+      "$Message`n`nLogs: $($paths.LogDirectory)",
       'CHRISTO CAFE could not start',
       [System.Windows.Forms.MessageBoxButtons]::OK,
-      [System.Windows.Forms.MessageBoxIcon]::Error
-    ) | Out-Null
-  } catch {
-    Write-Error $Message
-  }
+      [System.Windows.Forms.MessageBoxIcon]::Error)
+  } catch { }
 }
 
-function Read-EnvironmentValue([string]$Name, [string]$DefaultValue = '') {
-  $line = Get-Content -LiteralPath $envPath |
-    Where-Object { $_ -match "^\s*$([regex]::Escape($Name))\s*=" } |
-    Select-Object -Last 1
-  if (-not $line) { return $DefaultValue }
-  return ($line -split '=', 2)[1].Trim().Trim('"').Trim("'")
-}
-
-function Test-ApiReady([string]$Uri) {
-  try { return (Invoke-RestMethod -Uri $Uri -TimeoutSec 3).status -eq 'ok' } catch { return $false }
-}
-
-function Test-HttpEndpoint([string]$Uri) {
-  try {
-    $response = Invoke-WebRequest -Uri $Uri -UseBasicParsing -TimeoutSec 3
-    return $response.StatusCode -ge 200 -and $response.StatusCode -lt 300
-  } catch { return $false }
-}
-
-function Get-Listener([int]$Port) {
-  $connection = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-  if (-not $connection) { return $null }
-  $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($connection.OwningProcess)" `
-    -ErrorAction SilentlyContinue
-  if (-not $process) { return $null }
-  $process | Add-Member -NotePropertyName ListeningAddress -NotePropertyValue $connection.LocalAddress -Force
-  return $process
-}
-
-function Test-ExpectedProcess([object]$Process, [ValidateSet('api', 'web')][string]$Service) {
-  if (-not $Process -or -not $Process.CommandLine) { return $false }
-  $rootPattern = [regex]::Escape($projectRoot)
-  if ($Process.CommandLine -notmatch $rootPattern) { return $false }
-  if ($Service -eq 'api') {
-    return $Process.CommandLine -match '(?i)apps\\api\\dist\\main\.js'
-  }
-  return $Process.CommandLine -match '(?i)vite\.js[" ]+\s*preview'
-}
-
-function Test-PortBindable([int]$Port) {
-  $listener = $null
-  try {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
-    $listener.Start()
-    return $true
-  } catch {
-    return $false
-  } finally {
-    if ($listener) { $listener.Stop() }
-  }
-}
-
-function Wait-ForReady([ValidateSet('api', 'web')][string]$Service, [int]$TimeoutSeconds = 90) {
+function Wait-Until([scriptblock]$Condition, [int]$TimeoutSeconds, $Process) {
   $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
   do {
-    $ready = if ($Service -eq 'api') {
-      Test-ApiReady "http://127.0.0.1:$apiPort/api/health"
-    } else {
-      (Test-HttpEndpoint "http://localhost:$webPort/") -and
-        (Test-ApiReady "http://localhost:$webPort/api/health")
-    }
-    if ($ready) { return $true }
-    Start-Sleep -Seconds 1
+    if (& $Condition) { return $true }
+    if ($Process -and $Process.HasExited) { return $false }
+    Start-Sleep -Milliseconds 500
   } while ((Get-Date) -lt $deadline)
-  return $false
+  return (& $Condition)
 }
 
-function Save-LauncherState {
-  $state | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statePath -Encoding utf8
-}
-
-function Start-TrackedService([string]$ServiceName, [string]$LogFile) {
-  $runner = Join-Path $projectRoot 'scripts\Start-ChristoCafe-Service.ps1'
-  $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  if (-not (Test-Path -LiteralPath $powershell -PathType Leaf)) {
-    $powershell = (Get-Command pwsh.exe -ErrorAction Stop).Source
-  }
-  $arguments = @(
-    '-NoProfile',
-    '-ExecutionPolicy', 'Bypass',
-    '-File', "`"$runner`"",
-    '-Service', $ServiceName,
-    '-LogPath', "`"$LogFile`""
+function Start-ChristoCafeService {
+  param(
+    [ValidateSet('api', 'web')][string]$Role,
+    [string]$Node,
+    [string]$Entry,
+    [string]$WorkingDirectory,
+    [hashtable]$Environment,
+    [scriptblock]$HealthCheck
   )
-  $process = Start-Process -FilePath $powershell -ArgumentList $arguments `
-    -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru
-  $state.services += [ordered]@{
-    name = $ServiceName
-    pid = $process.Id
-    startedAt = (Get-Date).ToString('o')
-    runner = $runner
-    log = $LogFile
+  $stdout = Join-Path $paths.LogDirectory "$Role.log"
+  $stderr = Join-Path $paths.LogDirectory "$Role.error.log"
+  foreach ($log in $stdout, $stderr) {
+    if (Test-Path -LiteralPath $log) { Move-Item -LiteralPath $log -Destination "$log.previous" -Force }
   }
-  Save-LauncherState
-}
 
-function Ensure-ProductionBuild {
-  $requiredFiles = @(
-    (Join-Path $projectRoot 'apps\api\dist\main.js'),
-    (Join-Path $projectRoot 'apps\api\dist\public\index.html'),
-    (Join-Path $projectRoot 'apps\web\dist\index.html')
-  )
-  $missingFiles = @($requiredFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
-  if ($missingFiles.Count -gt 0) {
-    throw "Production build artifacts are missing: $($missingFiles -join ', '). Rebuild locally before starting CHRISTO CAFE."
+  # The server runs under a hidden cmd.exe that writes its output to the log files.
+  # (Start-Process -RedirectStandardOutput would make the server inherit this
+  # script's own output handles, so anything piping the launcher's output would
+  # wait until the server stopped.) The environment is inherited from here.
+  $saved = @{}
+  foreach ($key in $Environment.Keys) {
+    $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+    [Environment]::SetEnvironmentVariable($key, $Environment[$key], 'Process')
   }
+  try {
+    $command = "/d /s /c `"`"$Node`" `"$Entry`" 1>`"$stdout`" 2>`"$stderr`"`""
+    $wrapper = Start-Process -FilePath $env:ComSpec -ArgumentList $command -WorkingDirectory $WorkingDirectory `
+      -WindowStyle Hidden -PassThru
+  } finally {
+    foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+  }
+
+  $found = @{ server = $null }
+  $healthy = Wait-Until {
+    if (-not $found.server) {
+      $found.server = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($wrapper.Id) AND Name = 'node.exe'" -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    }
+    $found.server -and (& $HealthCheck)
+  } 90 $wrapper
+
+  if (-not $healthy) {
+    $details = @($stderr, $stdout) | Where-Object { Test-Path -LiteralPath $_ } |
+      ForEach-Object { Get-Content -LiteralPath $_ -Tail 15 } | Out-String
+    if (-not $wrapper.HasExited) {
+      $info = Get-CimInstance Win32_Process -Filter "ProcessId = $($wrapper.Id)" -ErrorAction SilentlyContinue
+      if ($info) { [void](Stop-ChristoCafeProcess $info) }
+    }
+    throw "The $Role server did not become healthy.`n$($details.Trim())"
+  }
+  return [ordered]@{ pid = $found.server.ProcessId; createdAt = "$($found.server.CreationDate)"; wrapperPid = $wrapper.Id; entry = $Entry; log = $stdout }
 }
 
 try {
-  New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-  Write-LauncherLog 'Native startup requested.'
+  Write-Host 'Starting CHRISTO CAFE...' -ForegroundColor Cyan
+  Write-ChristoCafeLog 'Startup requested.'
 
-  $installedStatePath = Join-Path $env:ProgramData 'CHRISTO-CAFE\install.json'
-  if (Test-Path -LiteralPath $installedStatePath -PathType Leaf) {
-    $installedState = Get-Content -LiteralPath $installedStatePath -Raw | ConvertFrom-Json
-    if ([IO.Path]::GetFullPath($installedState.installRoot) -eq $projectRoot) {
-      & (Join-Path $projectRoot 'scripts\Start-ChristoCafe-Standalone.ps1')
-      if ($?) { exit 0 } else { exit 1 }
-    }
-  }
-
-  if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) {
-    throw "The local environment file is missing. Run scripts\Setup-ChristoCafe.ps1 to create it from .env.example."
-  }
-  $node = Get-Command node.exe -ErrorAction SilentlyContinue
-  if (-not $node) { throw 'Node.js v24.19.0 is required. Install the project-matched runtime before starting.' }
-  $nodeVersion = & $node.Source --version
-  if ($LASTEXITCODE -ne 0 -or $nodeVersion -ne 'v24.19.0') {
-    throw "Expected Node.js v24.19.0; found $nodeVersion."
-  }
-
+  # Only one launcher at a time; a second click waits for the first.
   $mutex = [Threading.Mutex]::new($false, 'Local\ChristoCafeLauncher')
-  try { $mutexAcquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $mutexAcquired = $true }
-  if (-not $mutexAcquired) {
-    $deadline = (Get-Date).AddSeconds(120)
-    while ((Get-Date) -lt $deadline) {
-      if ((Test-ApiReady "http://127.0.0.1:$apiPort/api/health") -and
-          (Test-HttpEndpoint "http://127.0.0.1:$webPort/") -and
-          (Test-ApiReady "http://127.0.0.1:$webPort/api/health")) {
-        Start-Process 'http://127.0.0.1:5800' | Out-Null
-        exit 0
-      }
-      Start-Sleep -Seconds 2
-    }
-    throw 'Another CHRISTO CAFE startup is in progress but did not become healthy within 120 seconds.'
-  }
+  try { $mutexAcquired = $mutex.WaitOne([TimeSpan]::FromSeconds(150)) } catch [Threading.AbandonedMutexException] { $mutexAcquired = $true }
+  if (-not $mutexAcquired) { throw 'Another CHRISTO CAFE start or stop is still running. Try again in a minute.' }
 
-  $databaseUrl = Read-EnvironmentValue 'DATABASE_URL'
-  try {
-    $databaseUri = [Uri]::new($databaseUrl)
-    if ($databaseUri.Scheme -notin @('postgres', 'postgresql') -or
-        $databaseUri.Host -notin @('localhost', '127.0.0.1', '::1')) {
-      throw 'The database URL is not local.'
-    }
-  } catch {
-    throw 'DATABASE_URL must point to a PostgreSQL service on this computer.'
-  }
-  $serviceName = Read-EnvironmentValue 'POSTGRES_SERVICE_NAME' 'postgresql-x64-16'
-  $databaseService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-  if (-not $databaseService) {
-    throw "Local PostgreSQL Windows service '$serviceName' was not found. Install PostgreSQL 16 before starting."
-  }
-  if ($databaseService.Status -ne 'Running') {
-    Start-Service -Name $serviceName
-    $databaseService.WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
-  }
+  $config = Get-ChristoCafeConfig
+  $node = Get-NodeExecutable
+  Write-Step "Node.js $(& $node --version) found."
 
-  $pgIsReady = Join-Path $env:ProgramFiles 'PostgreSQL\16\bin\pg_isready.exe'
-  if (-not (Test-Path -LiteralPath $pgIsReady -PathType Leaf)) {
-    throw "PostgreSQL readiness check was not found: $pgIsReady"
+  # --- Database -------------------------------------------------------------
+  $service = Get-Service -Name $config.PostgresService -ErrorAction SilentlyContinue
+  if (-not $service) {
+    throw "The PostgreSQL Windows service '$($config.PostgresService)' is not installed on this computer."
   }
-  $databasePort = if ($databaseUri.Port -gt 0) { $databaseUri.Port } else { 5432 }
-  $databaseUser = [Uri]::UnescapeDataString(($databaseUri.UserInfo -split ':', 2)[0])
-  $databaseName = [Uri]::UnescapeDataString($databaseUri.AbsolutePath.TrimStart('/'))
-  $databaseReady = $false
-  $databaseDeadline = (Get-Date).AddSeconds(90)
-  while ((Get-Date) -lt $databaseDeadline) {
-    & $pgIsReady --host $databaseUri.Host --port $databasePort --username $databaseUser --dbname $databaseName *> $null
-    if ($LASTEXITCODE -eq 0) {
-      $databaseReady = $true
-      break
+  if ($service.Status -ne 'Running') {
+    Write-Step "Starting the PostgreSQL service ($($config.PostgresService))..."
+    try {
+      Start-Service -Name $config.PostgresService
+      $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+    } catch {
+      throw "The PostgreSQL service '$($config.PostgresService)' is stopped and could not be started ($($_.Exception.Message)). Start it from Windows Services (services.msc) or run this shortcut as administrator once."
     }
+  }
+  $database = $null
+  $databaseDeadline = (Get-Date).AddSeconds(60)
+  do {
+    $database = Test-DatabaseReady -Config $config -Node $node
+    if ($database.Ready) { break }
     Start-Sleep -Seconds 2
-  }
-  if (-not $databaseReady) {
-    throw "PostgreSQL did not accept connections at $($databaseUri.Host):$databasePort within 90 seconds."
+  } while ((Get-Date) -lt $databaseDeadline)
+  if (-not $database.Ready) { throw $database.Detail }
+  Write-Step $database.Detail
+
+  # --- Build artifacts ----------------------------------------------------
+  # (The generated Prisma client was already exercised by the database check above.)
+  $missing = @($paths.ApiEntry, $paths.WebServer, (Join-Path $paths.WebRoot 'index.html')) |
+    Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }
+  if ($missing) {
+    throw "The application is not built: $($missing -join ', ').`nBuild it once with:  corepack pnpm install --offline; corepack pnpm db:generate; corepack pnpm build"
   }
 
-  if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'apps\api\node_modules\@prisma\client') -PathType Container)) {
-    throw 'Prisma Client dependencies are missing. Run scripts\Setup-ChristoCafe.ps1 before starting.'
-  }
-  $previousEnvironmentFile = $env:CHRISTO_CAFE_ENV_FILE
-  $previousDatabaseUrl = $env:DATABASE_URL
-  $env:CHRISTO_CAFE_ENV_FILE = $envPath
-  $env:DATABASE_URL = $databaseUrl
-  Push-Location (Join-Path $projectRoot 'apps\api')
-  try {
-    $databaseProbe = Join-Path $projectRoot 'apps\api\scripts\check-local-database.cjs'
-    if (-not (Test-Path -LiteralPath $databaseProbe -PathType Leaf)) {
-      throw "The local database check script is missing: $databaseProbe"
-    }
-    & $node.Source $databaseProbe *> $null
-    $databaseCheckExitCode = $LASTEXITCODE
-    if ($databaseCheckExitCode -ne 0) {
-      Write-LauncherLog "Authenticated local database check failed with exit code $databaseCheckExitCode."
-      throw 'The configured local PostgreSQL database did not accept an authenticated query.'
-    }
-  } finally {
-    Pop-Location
-    if ($null -eq $previousEnvironmentFile) {
-      Remove-Item Env:\CHRISTO_CAFE_ENV_FILE -ErrorAction SilentlyContinue
-    } else {
-      $env:CHRISTO_CAFE_ENV_FILE = $previousEnvironmentFile
-    }
-    if ($null -eq $previousDatabaseUrl) {
-      Remove-Item Env:\DATABASE_URL -ErrorAction SilentlyContinue
-    } else {
-      $env:DATABASE_URL = $previousDatabaseUrl
-    }
-  }
+  # --- Servers ------------------------------------------------------------
+  $apiUrl = "http://$($config.ApiHost):$($config.ApiPort)"
+  $services = [ordered]@{}
+  $plan = @(
+    @{ Role = 'api'; Port = $config.ApiPort; Entry = $paths.ApiEntry; WorkingDirectory = $paths.ApiDirectory
+       Environment = @{
+         NODE_ENV = 'production'; CHRISTO_CAFE_ENV_FILE = $paths.EnvFile; API_HOST = $config.ApiHost
+         API_PORT = "$($config.ApiPort)"; WEB_ORIGIN = $config.WebOrigin; CHECKPOINT_DISABLE = '1'
+       }
+       Health = { Test-ApiHealthy $apiUrl } },
+    @{ Role = 'web'; Port = $config.WebPort; Entry = $paths.WebServer; WorkingDirectory = $paths.ProjectRoot
+       Environment = @{
+         CHRISTO_CAFE_WEB_ROOT = $paths.WebRoot; WEB_HOST = '127.0.0.1'; WEB_PORT = "$($config.WebPort)"
+         API_PORT = "$($config.ApiPort)"
+       }
+       Health = { Test-WebHealthy $config.AppUrl } }
+  )
 
-  Ensure-ProductionBuild
-  $state = if (Test-Path -LiteralPath $statePath -PathType Leaf) {
-    try { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } catch { throw "Launcher state is invalid: $statePath" }
-  } else {
-    [pscustomobject]@{ services = @() }
-  }
-  $state.services = @($state.services | Where-Object {
-      $service = $_
-      $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($service.pid)" -ErrorAction SilentlyContinue
-      $process -and $process.CommandLine -like "*$($service.runner)*" -and
-        $service.runner -like "$projectRoot*"
-    })
-
-  foreach ($service in @('api', 'web')) {
-    $port = if ($service -eq 'api') { $apiPort } else { $webPort }
-    $ready = if ($service -eq 'api') {
-      Test-ApiReady "http://127.0.0.1:$apiPort/api/health"
-    } else {
-      (Test-HttpEndpoint "http://localhost:$webPort/") -and
-        (Test-ApiReady "http://localhost:$webPort/api/health")
-    }
-    $listener = Get-Listener $port
-    if ($ready -and (Test-ExpectedProcess $listener $service) -and
-        $listener.ListeningAddress -in @('127.0.0.1', '::1')) { continue }
-    if ($listener) {
-      throw "Port $port is occupied by an unverified process (PID $($listener.ProcessId)); it was not stopped."
-    }
-    if (-not (Test-PortBindable $port)) {
-      throw "Port $port is reserved and cannot be used. No process was stopped."
-    }
-    if ($ready) { throw "Port $port returned a health response from an unverified process; it was not reused." }
-
-    $logFile = Join-Path $logDirectory "$service.log"
-    Start-TrackedService $service $logFile
-    if (-not (Wait-ForReady $service 120)) {
-      $details = if (Test-Path -LiteralPath $logFile) { Get-Content -LiteralPath $logFile -Tail 25 | Out-String } else { 'No service log was created.' }
-      throw "The $service service did not become healthy. Review $logFile.`n$details"
+  # Check every port first, so a conflict never leaves a half-started system.
+  foreach ($item in $plan) {
+    $owner = Get-PortOwner $item.Port
+    if ($owner -and -not $owner.Role) {
+      throw "Port $($item.Port) is needed by CHRISTO CAFE but is used by another program:`n$(Format-PortOwner $owner)`nThat program was not stopped. Close it, then start CHRISTO CAFE again."
     }
   }
 
-  if (-not (Test-ApiReady "http://127.0.0.1:$apiPort/api/health") -or
-      -not (Test-HttpEndpoint "http://localhost:$webPort/") -or
-      -not (Test-ApiReady "http://localhost:$webPort/api/health")) {
-    throw 'The database, API, frontend, or frontend-to-API proxy did not pass its health check.'
+  foreach ($item in $plan) {
+    $role = $item.Role
+    $owner = Get-PortOwner $item.Port
+    $isCurrentServer = $owner -and $owner.Role -eq $role -and $owner.Process.Name -eq 'node.exe' -and
+      $owner.CommandLine -like "*$($item.Entry)*"
+
+    if ($owner -and -not $owner.Role) {
+      throw "Port $($item.Port) is needed by CHRISTO CAFE but is used by another program:`n$(Format-PortOwner $owner)`nThat program was not stopped. Close it, then start CHRISTO CAFE again."
+    }
+    if ($isCurrentServer -and (& $item.Health)) {
+      Write-Step "The $role server is already running and healthy (PID $($owner.ProcessId)); reusing it."
+      $services[$role] = [ordered]@{ pid = $owner.ProcessId; createdAt = "$($owner.Process.CreationDate)"; entry = $item.Entry; reused = $true }
+      continue
+    }
+
+    # Clear CHRISTO CAFE processes of this role that are unhealthy, half-started
+    # or from the previous launcher, so exactly one server ends up running.
+    $stale = @(Get-ChristoCafeProcesses -Role $role) + @(if ($role -eq 'web') { Get-ChristoCafeProcesses -Role runner })
+    foreach ($process in $stale) {
+      Write-Step "Stopping an earlier CHRISTO CAFE $($process.ChristoCafeRole) process (PID $($process.ProcessId))."
+      [void](Stop-ChristoCafeProcess $process)
+    }
+    if (-not (Wait-Until { -not (Get-PortOwner $item.Port) } 15 $null)) {
+      throw "Port $($item.Port) is still in use after stopping CHRISTO CAFE processes:`n$(Format-PortOwner (Get-PortOwner $item.Port))"
+    }
+
+    Write-Step "Starting the $role server on port $($item.Port)..."
+    $services[$role] = Start-ChristoCafeService -Role $role -Node $node -Entry $item.Entry `
+      -WorkingDirectory $item.WorkingDirectory -Environment $item.Environment -HealthCheck $item.Health
+    Write-Step "The $role server is healthy (PID $($services[$role].pid))."
   }
-  Write-LauncherLog "Native PostgreSQL, API, and frontend are healthy on ports $apiPort and $webPort."
-  Start-Process 'http://127.0.0.1:5800' | Out-Null
+  Save-ChristoCafeState -Services $services
+
+  Write-Host ''
+  Write-Host "CHRISTO CAFE is running at $($config.AppUrl)" -ForegroundColor Green
+  Write-ChristoCafeLog "CHRISTO CAFE is running at $($config.AppUrl)."
+  if (-not $NoBrowser) { Start-Process $config.AppUrl | Out-Null }
+  exit 0
 } catch {
-  Show-LauncherError $_.Exception.Message
+  Show-StartupError $_.Exception.Message
   exit 1
 } finally {
   if ($mutexAcquired -and $mutex) { $mutex.ReleaseMutex() }

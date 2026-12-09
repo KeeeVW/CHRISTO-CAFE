@@ -128,9 +128,11 @@ try {
     $expectedCounts = (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).rowCounts
     foreach ($property in @($expectedCounts.PSObject.Properties)) {
       if ($property.Name -notmatch '^[A-Za-z]+$') { throw "Unexpected table name in manifest: $($property.Name)" }
-      $actual = & $psql --host $connectionHost --port $connectionPort --username $verifyUser --dbname $verifyDatabase `
-        --no-password --set ON_ERROR_STOP=1 --tuples-only --no-align `
-        --command "SELECT count(*) FROM `"$($property.Name)`";"
+      # The SQL goes through standard input: Windows PowerShell 5.1 strips the
+      # double quotes around the table name when passing it as an argument.
+      $actual = "SELECT count(*) FROM public.`"$($property.Name)`";" |
+        & $psql --host $connectionHost --port $connectionPort --username $verifyUser --dbname $verifyDatabase `
+          --no-password --set ON_ERROR_STOP=1 --tuples-only --no-align --quiet
       if ($LASTEXITCODE -ne 0 -or [int]"$actual".Trim() -ne [int]$property.Value) {
         throw "Restored row count for $($property.Name) is $("$actual".Trim()); the manifest expects $($property.Value)."
       }

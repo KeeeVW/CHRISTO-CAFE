@@ -1,5 +1,9 @@
 # CHRISTO CAFE
 
+**On this computer:** start with the Desktop shortcut **CHRISTO CAFE** (or `Start-ChristoCafe.ps1`), stop with **Stop CHRISTO CAFE**, check with `Check-ChristoCafe.ps1`. The app is at http://localhost:5800. See [LOCAL_SETUP.md](./LOCAL_SETUP.md).
+
+Project documents: [audit](./PROJECT_AUDIT.md) · [architecture](./PROJECT_ARCHITECTURE.md) · [bugs and fixes](./BUGS_AND_FIXES.md) · [cleanup log](./CLEANUP_LOG.md) · [verification](./VERIFICATION_REPORT.md).
+
 CHRISTO CAFE is a local point-of-sale and cafe operations app with cashier sales, returns, shifts, product and recipe setup, inventory, suppliers, purchases, and reporting. Its React PWA supports locally queued cashier activity and later synchronization. The NestJS API uses PostgreSQL through Prisma.
 
 ## Windows deployment
@@ -17,13 +21,13 @@ The standalone installer needs Windows Administrator approval on first installat
 The source workspace uses Node.js 24.19.0, Corepack/pnpm 12.14.0, and a local PostgreSQL 16 service. Configure `.env` from `.env.example` with a local PostgreSQL URL and private credentials. Keep `.env` out of source control.
 
 ```powershell
-corepack pnpm install --frozen-lockfile
+corepack pnpm install --offline --frozen-lockfile
 corepack pnpm db:generate
 corepack pnpm db:migrate
-corepack pnpm dev
+corepack pnpm build
 ```
 
-For source-tree production preview, build the workspace and run `start.bat`; the launcher checks the local database, builds missing artifacts, starts the API/frontend, and verifies health. `scripts\Setup-ChristoCafe.ps1 -Offline` uses only the local pnpm store.
+Then run `Start-ChristoCafe.ps1` (or `start.bat`): it checks the local database and the build, starts the API and web server (reusing them if already healthy), verifies health and opens the app. It never builds or downloads anything. `corepack pnpm dev` runs the development servers instead. `scripts\Setup-ChristoCafe.ps1 -Offline` uses only the local pnpm store.
 
 ## Data safety and offline sign-in
 

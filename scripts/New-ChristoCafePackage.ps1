@@ -113,13 +113,21 @@ try {
     throw 'The PostgreSQL installer download is incomplete.'
   }
 
+  # The package's web server (app\scripts\Serve-ChristoCafeWeb.cjs) serves the
+  # frontend from app\dist\public by default.
   $appDist = Join-Path $appPath 'dist'
+  $webBuild = Join-Path $projectRoot 'apps\web\dist'
+  if (-not (Test-Path -LiteralPath (Join-Path $webBuild 'index.html') -PathType Leaf)) {
+    throw "The frontend production build was not found: $webBuild"
+  }
+  Copy-Item -LiteralPath $webBuild -Destination (Join-Path $appDist 'public') -Recurse -Force
   if (-not (Test-Path -LiteralPath (Join-Path $appDist 'public\index.html') -PathType Leaf)) {
     throw 'The production frontend was not included in the API deployment.'
   }
   if (-not (Test-Path -LiteralPath (Join-Path $appPath 'prisma\migrations') -PathType Container)) {
     throw 'Prisma migrations were not included in the API deployment.'
   }
+  $env:CHECKPOINT_DISABLE = '1'  # no Prisma update check over the internet
   $prismaCli = Join-Path $appPath 'node_modules\prisma\build\index.js'
   if (-not (Test-Path -LiteralPath $prismaCli -PathType Leaf)) {
     throw 'The production Prisma CLI was not included in the API deployment.'
@@ -169,7 +177,6 @@ try {
       'Install-ChristoCafe-Standalone.ps1',
       'Start-ChristoCafe-Standalone.ps1',
       'Stop-ChristoCafe-Standalone.ps1',
-      'Stop-ChristoCafe.ps1',
       'Create-ChristoCafeDesktopShortcut.ps1',
       'Backup-ChristoCafe.ps1',
       'Install-ChristoCafeBackupSchedule.ps1',

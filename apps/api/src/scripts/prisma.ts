@@ -7,7 +7,8 @@ config({ path: process.env.CHRISTO_CAFE_ENV_FILE ?? resolve(process.cwd(), '../.
 const prismaCli = resolve(process.cwd(), 'node_modules/prisma/build/index.js');
 const result = spawnSync(process.execPath, [prismaCli, ...process.argv.slice(2)], {
   stdio: 'inherit',
-  env: process.env,
+  // CHECKPOINT_DISABLE stops the Prisma CLI from contacting the internet for update checks.
+  env: { ...process.env, CHECKPOINT_DISABLE: '1' },
 });
 
 if (result.error) throw result.error;

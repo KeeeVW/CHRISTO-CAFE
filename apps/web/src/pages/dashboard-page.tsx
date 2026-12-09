@@ -275,6 +275,13 @@ async function loadOverview(userId: string, role: string): Promise<Overview> {
   return loadOfflineOverview(userId, role);
 }
 
+export function cairoGreeting(now: Date): string {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Africa/Cairo' }).format(now));
+  if (hour >= 5 && hour < 12) return 'Good morning';
+  if (hour >= 12 && hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
 export function DashboardPage() {
   const { user } = useAuth();
   const businessDate = dateInputToday();
@@ -290,7 +297,7 @@ export function DashboardPage() {
     <div>
       <PageTitle
         eyebrow="Business overview"
-        title={`Good ${new Intl.DateTimeFormat('en', { hour: 'numeric', timeZone: 'Africa/Cairo' }).format(new Date()).includes('AM') ? 'morning' : 'day'}, ${user?.displayName.split(' ')[0] ?? ''}`}
+        title={`${cairoGreeting(new Date())}, ${user?.displayName.split(' ')[0] ?? ''}`}
         description={`Business date: ${dateOnly(businessDate)} · Africa/Cairo`}
         actions={data?.offline ? <span className="rounded-xl bg-white px-3 py-2 text-xs text-cafe-muted">Offline records</span> : undefined}
       />
