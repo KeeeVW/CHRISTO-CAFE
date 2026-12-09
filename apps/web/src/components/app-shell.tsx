@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -19,6 +19,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../auth/auth-context';
 import { api, ApiError } from '../lib/api';
+import { isServerReachable, useServerReachable } from '../lib/connectivity';
 import { businessQueryKeys } from '../lib/business-query-cache';
 import { localDb } from '../lib/offline-db';
 import { useSync } from '../sync/sync-context';
@@ -51,7 +52,7 @@ export function AppShell() {
   const { user, offline, logout } = useAuth();
   const { pendingCount, syncing, syncMessage, flush } = useSync();
   const navigate = useNavigate();
-  const [online, setOnline] = useState(navigator.onLine);
+  const online = useServerReachable();
   const [shiftLogoutRequired, setShiftLogoutRequired] = useState(false);
   const [logoutReminder, setLogoutReminder] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
@@ -64,7 +65,7 @@ export function AppShell() {
   const shiftQuery = useQuery({
     queryKey: [...businessQueryKeys.currentShift, user?.id],
     queryFn: async (): Promise<ActiveShift | null> => {
-      if (navigator.onLine) {
+      if (isServerReachable()) {
         try {
           const remote = await api<ActiveShift | null>('/shifts/current');
           if (remote) {
@@ -97,17 +98,6 @@ export function AppShell() {
     },
     enabled: Boolean(user),
   });
-
-  useEffect(() => {
-    const onOnline = () => setOnline(true);
-    const onOffline = () => setOnline(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
-  }, []);
 
   async function signOut(): Promise<void> {
     setLogoutBusy(true);
@@ -155,8 +145,8 @@ export function AppShell() {
         <div className="mt-auto border-t border-cafe-sand p-4">
           <div className="mb-3 rounded-xl bg-cafe-cream p-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold">Connection</span>
-              <Badge tone={online ? 'success' : 'warning'}>{online ? 'Online' : 'Offline'}</Badge>
+              <span className="text-xs font-semibold">Local server</span>
+              <Badge tone={online ? 'success' : 'warning'}>{online ? 'Connected' : 'Not responding'}</Badge>
             </div>
             <div className="mt-2 flex items-center gap-2 text-[11px] text-cafe-muted">
               {online ? <Wifi size={13} /> : <WifiOff size={13} />}
@@ -207,7 +197,7 @@ export function AppShell() {
             {offline && <Badge tone="warning">Offline sign-in</Badge>}
             <Badge tone={online ? 'success' : 'warning'}>
               {online ? <Wifi size={12} className="mr-1" /> : <WifiOff size={12} className="mr-1" />}
-              {syncing ? 'Syncing' : online ? 'Connected' : 'Offline'}
+              {syncing ? 'Syncing' : online ? 'Connected' : 'Server not responding'}
             </Badge>
             <button onClick={() => void signOut()} className="rounded-xl p-2 text-cafe-muted hover:bg-white lg:hidden" aria-label="Sign out">
               <LogOut size={17} />

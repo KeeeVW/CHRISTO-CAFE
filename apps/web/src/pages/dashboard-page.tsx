@@ -3,6 +3,7 @@ import { ArrowUpRight, PackageCheck, ReceiptText, RotateCcw } from 'lucide-react
 import { useAuth } from '../auth/auth-context';
 import { Card, EmptyState, PageTitle } from '../components/ui';
 import { api, ApiError } from '../lib/api';
+import { isServerReachable } from '../lib/connectivity';
 import {
   businessDayBounds,
   calendarMonthToday,
@@ -258,7 +259,7 @@ async function loadOfflineOverview(
 }
 
 async function loadOverview(userId: string, role: string): Promise<Overview> {
-  if (navigator.onLine) {
+  if (isServerReachable()) {
     try {
       const overview = await api<Overview>('/reports/overview');
       const [shifts, sales, returns] = await Promise.all([

@@ -85,27 +85,57 @@ $connectionHost = $databaseUri.Host
 $connectionPort = if ($databaseUri.Port -gt 0) { $databaseUri.Port } else { 5432 }
 $verifyDatabase = "christo_verify_$([Guid]::NewGuid().ToString('N').Substring(0, 12))"
 $verifyDatabaseCreated = $false
-$adminPassword = Read-Host 'Enter the PostgreSQL postgres administrator password for isolated restore verification' -AsSecureString
-$pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($adminPassword)
-try {
-  $env:PGPASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
-} finally {
-  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
+# Prefer the application's own role when it is allowed to create databases, so
+# verification can run unattended (for example from the daily backup task).
+# Otherwise fall back to prompting for the postgres administrator password.
+$userInfo = $databaseUri.UserInfo -split ':', 2
+$verifyUser = [Uri]::UnescapeDataString($userInfo[0])
+$env:PGPASSWORD = if ($userInfo.Count -gt 1) { [Uri]::UnescapeDataString($userInfo[1]) } else { '' }
+$applicationDatabase = [Uri]::UnescapeDataString($databaseUri.AbsolutePath.TrimStart('/'))
+$canCreate = & $psql --host $connectionHost --port $connectionPort --username $verifyUser --dbname $applicationDatabase `
+  --no-password --tuples-only --no-align `
+  --command 'SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname = current_user;' 2>$null
+if ($LASTEXITCODE -ne 0 -or "$canCreate".Trim() -ne 't') {
+  if (-not [Environment]::UserInteractive -or ([Environment]::GetCommandLineArgs() -match '(?i)^-NonInteractive$')) {
+    throw 'The application database role cannot create databases, and no administrator password can be requested in non-interactive mode.'
+  }
+  $verifyUser = 'postgres'
+  $adminPassword = Read-Host 'Enter the PostgreSQL postgres administrator password for isolated restore verification' -AsSecureString
+  $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($adminPassword)
+  try {
+    $env:PGPASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+  } finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
+  }
 }
 
 try {
-  $connectionArguments = @('--host', $connectionHost, '--port', $connectionPort, '--username', 'postgres', '--dbname', 'postgres', '--no-password')
+  $connectionArguments = @('--host', $connectionHost, '--port', $connectionPort, '--username', $verifyUser, '--dbname', 'postgres', '--no-password')
   & $psql @connectionArguments --set ON_ERROR_STOP=1 --command "CREATE DATABASE $verifyDatabase"
   if ($LASTEXITCODE -ne 0) { throw 'Could not create the isolated verification database. The live application database was not changed.' }
   $verifyDatabaseCreated = $true
-  & $pgRestore --no-password --host $connectionHost --port $connectionPort --username postgres `
+  & $pgRestore --no-password --host $connectionHost --port $connectionPort --username $verifyUser `
     --dbname $verifyDatabase --no-owner --no-acl --exit-on-error $resolved
   if ($LASTEXITCODE -ne 0) { throw 'Backup restore verification failed in the isolated database.' }
-  $tableCount = & $psql --host $connectionHost --port $connectionPort --username postgres --dbname $verifyDatabase `
+  $tableCount = & $psql --host $connectionHost --port $connectionPort --username $verifyUser --dbname $verifyDatabase `
     --no-password --set ON_ERROR_STOP=1 --tuples-only --no-align `
     --command "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';"
   if ($LASTEXITCODE -ne 0 -or [int]$tableCount.Trim() -lt 1) {
     throw 'Backup restored but no public tables were found.'
+  }
+  $manifestPath = Join-Path (Split-Path -Parent $resolved) 'manifest.json'
+  if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+    $expectedCounts = (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).rowCounts
+    foreach ($property in @($expectedCounts.PSObject.Properties)) {
+      if ($property.Name -notmatch '^[A-Za-z]+$') { throw "Unexpected table name in manifest: $($property.Name)" }
+      $actual = & $psql --host $connectionHost --port $connectionPort --username $verifyUser --dbname $verifyDatabase `
+        --no-password --set ON_ERROR_STOP=1 --tuples-only --no-align `
+        --command "SELECT count(*) FROM `"$($property.Name)`";"
+      if ($LASTEXITCODE -ne 0 -or [int]"$actual".Trim() -ne [int]$property.Value) {
+        throw "Restored row count for $($property.Name) is $("$actual".Trim()); the manifest expects $($property.Value)."
+      }
+    }
+    Write-Output "Restored row counts match the manifest for $(@($expectedCounts.PSObject.Properties).Count) tables."
   }
 } finally {
   if ($verifyDatabaseCreated) {

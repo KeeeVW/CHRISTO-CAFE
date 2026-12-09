@@ -5,6 +5,7 @@ import { Coffee, Minus, Plus, Search, ShoppingBag, Trash2, WifiOff } from 'lucid
 import { useAuth } from '../auth/auth-context';
 import { Button, Card, EmptyState, ErrorMessage, Input, PageTitle } from '../components/ui';
 import { api, ApiError } from '../lib/api';
+import { isServerReachable, useServerReachable } from '../lib/connectivity';
 import { businessQueryKeys, refreshBusinessData } from '../lib/business-query-cache';
 import { closeShift, completeSale, lineTotalMinor, openShift, type CartLine } from '../lib/business-actions';
 import { money } from '../lib/format';
@@ -34,7 +35,7 @@ type OutletData = {
 };
 
 async function loadCatalog(): Promise<CatalogProduct[]> {
-  if (navigator.onLine) {
+  if (isServerReachable()) {
     try {
       const products = await api<CatalogProduct[]>('/catalog');
       await localDb.catalog.clear();
@@ -42,7 +43,7 @@ async function loadCatalog(): Promise<CatalogProduct[]> {
       return products;
     } catch (error) {
       if (error instanceof ApiError && error.status === 0) return localDb.catalog.toArray();
-      if (!navigator.onLine) return localDb.catalog.toArray();
+      if (!isServerReachable()) return localDb.catalog.toArray();
       throw error;
     }
   }
@@ -50,6 +51,7 @@ async function loadCatalog(): Promise<CatalogProduct[]> {
 }
 
 export function PosPage() {
+  const serverReachable = useServerReachable();
   const { user } = useAuth();
   const { flush, pendingCount } = useSync();
   const { activeShift, refreshShift, onShiftClosed, onShiftStarted } = useOutletContext<OutletData>();
@@ -406,7 +408,7 @@ export function PosPage() {
                 {busy ? 'Saving sale…' : 'Complete sale'}
               </Button>
               <div className="mt-3 flex items-center justify-center gap-1.5 text-[10px] text-cafe-muted">
-                {!navigator.onLine && <WifiOff size={12} />}
+                {!serverReachable && <WifiOff size={12} />}
                 Sale saved on this device before sync · {pendingCount} waiting to sync
               </div>
             </div>

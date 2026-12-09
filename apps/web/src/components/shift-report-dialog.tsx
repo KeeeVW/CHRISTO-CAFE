@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Printer, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { isServerReachable } from '../lib/connectivity';
 import { businessDate, dateTime, money } from '../lib/format';
 import { businessQueryKeys } from '../lib/business-query-cache';
 import { localDb, type LocalShift } from '../lib/offline-db';
@@ -59,7 +60,7 @@ async function loadShiftReport(
     displayName: cachedUser?.displayName ?? (currentUser.id === shift.userId ? currentUser.displayName : shift.displayName),
   };
 
-  if (navigator.onLine) {
+  if (isServerReachable()) {
     try {
       const report = await api<Omit<ShiftReportData, 'pendingRecordCount' | 'offline'>>(
         `/shifts/${encodeURIComponent(shift.id)}/report`,

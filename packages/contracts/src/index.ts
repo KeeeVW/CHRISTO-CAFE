@@ -199,6 +199,18 @@ export const resetBusinessDataSchema = z.object({
   offlinePolicyAccepted: z.literal(true),
 });
 
+export const setActiveSchema = z.object({
+  active: z.boolean(),
+});
+
+export const createCategorySchema = z.object({
+  name: z.string().trim().min(1).max(100),
+});
+
+export const inventoryMovementsQuerySchema = z.object({
+  itemId: uuid.optional(),
+});
+
 export type SyncEvent = z.infer<typeof syncEventSchema>;
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
 export type SyncRequest = z.infer<typeof syncRequestSchema>;

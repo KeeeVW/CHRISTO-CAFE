@@ -18,7 +18,10 @@ describe('AuthService local account login', () => {
     };
     const prisma = {
       user: { findUnique: jest.fn().mockResolvedValue(user) },
-      session: { create: jest.fn().mockResolvedValue({}) },
+      session: {
+        create: jest.fn().mockResolvedValue({}),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
     } as unknown as PrismaService;
     return { service: new AuthService(prisma), prisma, user };
   }

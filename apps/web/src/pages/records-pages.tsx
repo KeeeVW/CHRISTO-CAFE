@@ -14,6 +14,7 @@ import { Badge, Button, Card, EmptyState, ErrorMessage, Field, Input, PageTitle,
 import { ReceiptDialog } from '../components/receipt-dialog';
 import { ShiftReportDialog } from '../components/shift-report-dialog';
 import { api, ApiError } from '../lib/api';
+import { isServerReachable } from '../lib/connectivity';
 import { recordReturn } from '../lib/business-actions';
 import { businessQueryKeys, refreshBusinessData } from '../lib/business-query-cache';
 import { businessDate, businessDayBounds, calendarMonthToday, dateInputToday, dateTime, money, monthBounds } from '../lib/format';
@@ -102,7 +103,7 @@ async function loadSales(
       || (filter.shiftId
         && String(sale.receiptNumber ?? sale.provisionalReceiptNumber) === filter.search)),
   );
-  if (!navigator.onLine) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  if (!isServerReachable()) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
   try {
     const params = new URLSearchParams();
     if (filter.shiftId) params.set('shiftId', filter.shiftId);
@@ -158,7 +159,7 @@ async function loadSales(
     }
     return [...merged.values()].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
   } catch (error) {
-    if (!navigator.onLine || (error instanceof ApiError && error.status === 0)) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    if (!isServerReachable() || (error instanceof ApiError && error.status === 0)) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
     throw error;
   }
 }
@@ -175,7 +176,7 @@ async function loadReturns(
     && (!filter.from || entry.occurredAt >= filter.from)
     && (!filter.to || entry.occurredAt < filter.to),
   );
-  if (!navigator.onLine) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  if (!isServerReachable()) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
   try {
     const params = new URLSearchParams();
     if (filter.shiftId) params.set('shiftId', filter.shiftId);
@@ -187,7 +188,7 @@ async function loadReturns(
     for (const entry of localForUser) merged.set(entry.id, entry);
     return [...merged.values()].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
   } catch (error) {
-    if (!navigator.onLine || (error instanceof ApiError && error.status === 0)) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    if (!isServerReachable() || (error instanceof ApiError && error.status === 0)) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
     throw error;
   }
 }
@@ -245,7 +246,7 @@ async function loadHistoryShifts(userId: string, role: string): Promise<HistoryS
       pendingRecordCount,
     };
   };
-  if (!navigator.onLine) {
+  if (!isServerReachable()) {
     return local
       .filter((shift) => role === 'ADMIN' || shift.userId === userId)
       .map(localSummary)
@@ -316,7 +317,7 @@ async function loadHistoryShifts(userId: string, role: string): Promise<HistoryS
     }
     return [...merged.values()].sort((left, right) => right.openedAt.localeCompare(left.openedAt));
   } catch (error) {
-    if (!navigator.onLine || (error instanceof ApiError && error.status === 0)) {
+    if (!isServerReachable() || (error instanceof ApiError && error.status === 0)) {
       return local
         .filter((shift) => role === 'ADMIN' || shift.userId === userId)
         .map(localSummary)
@@ -609,14 +610,14 @@ export function ReturnsPage() {
   const catalogQuery = useQuery({
     queryKey: businessQueryKeys.catalog,
     queryFn: async () => {
-      if (!navigator.onLine) return localDb.catalog.toArray();
+      if (!isServerReachable()) return localDb.catalog.toArray();
       try {
         const products = await api<CatalogProduct[]>('/catalog');
         await localDb.catalog.clear();
         await localDb.catalog.bulkPut(products);
         return products;
       } catch (error) {
-        if (!navigator.onLine) return localDb.catalog.toArray();
+        if (!isServerReachable()) return localDb.catalog.toArray();
         throw error;
       }
     },

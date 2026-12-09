@@ -1,4 +1,4 @@
-export const DEFAULT_WEB_ORIGIN = 'http://127.0.0.1:5800';
+export const DEFAULT_WEB_ORIGIN = 'http://localhost:5800';
 
 export function allowedOrigins(webOrigin = DEFAULT_WEB_ORIGIN): string[] {
   let parsed: URL;

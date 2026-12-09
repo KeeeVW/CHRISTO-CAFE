@@ -11,6 +11,10 @@ import type { AuthenticatedUser } from './auth.types';
 
 type AttemptState = { count: number; firstAttemptAt: number; lockedUntil?: number };
 
+const ATTEMPT_WINDOW_MS = 15 * 60_000;
+const MAX_FAILED_ATTEMPTS = 8;
+const MAX_TRACKED_ATTEMPT_KEYS = 1_000;
+
 @Injectable()
 export class AuthService {
   private readonly attempts = new Map<string, AttemptState>();
@@ -35,18 +39,22 @@ export class AuthService {
     });
     const passwordMatches = user ? await compare(password, user.passwordHash) : false;
     if (!user || !user.active || !passwordMatches) {
-      const current = state && now - state.firstAttemptAt < 15 * 60_000
+      const current = state && now - state.firstAttemptAt < ATTEMPT_WINDOW_MS
         ? state
         : { count: 0, firstAttemptAt: now };
       current.count += 1;
-      if (current.count >= 8) current.lockedUntil = now + 15 * 60_000;
+      if (current.count >= MAX_FAILED_ATTEMPTS) current.lockedUntil = now + ATTEMPT_WINDOW_MS;
+      this.pruneAttempts(now);
       this.attempts.set(key, current);
       throw new UnauthorizedException('Username or password is incorrect');
     }
 
     this.attempts.delete(key);
+    // Expired sessions are otherwise only removed when presented again.
+    await this.prisma.session.deleteMany({ where: { expiresAt: { lte: new Date(now) } } });
     const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(now + Number(process.env.SESSION_TTL_HOURS ?? 12) * 60 * 60_000);
+    const ttlHours = Number(process.env.SESSION_TTL_HOURS ?? 12);
+    const expiresAt = new Date(now + (Number.isFinite(ttlHours) && ttlHours > 0 ? ttlHours : 12) * 60 * 60_000);
     await this.prisma.session.create({
       data: {
         tokenHash: createHash('sha256').update(token).digest('hex'),
@@ -65,6 +73,18 @@ export class AuthService {
         active: user.active,
       },
     };
+  }
+
+  private pruneAttempts(now: number): void {
+    for (const [key, state] of this.attempts) {
+      const active = (state.lockedUntil ?? 0) > now || now - state.firstAttemptAt < ATTEMPT_WINDOW_MS;
+      if (!active) this.attempts.delete(key);
+    }
+    while (this.attempts.size >= MAX_TRACKED_ATTEMPT_KEYS) {
+      const oldest = this.attempts.keys().next().value;
+      if (oldest === undefined) break;
+      this.attempts.delete(oldest);
+    }
   }
 
   async logout(token: string | undefined): Promise<void> {

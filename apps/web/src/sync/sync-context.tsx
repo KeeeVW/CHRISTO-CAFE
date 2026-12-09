@@ -11,6 +11,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { liveQuery } from 'dexie';
 import { api, ApiError } from '../lib/api';
+import { isServerReachable, subscribeServerReachable } from '../lib/connectivity';
 import {
   businessChangesForSyncEvent,
   refreshBusinessData,
@@ -75,7 +76,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   }, [user]);
 
   const flush = useCallback(async () => {
-    if (!user || !navigator.onLine || activeFlush.current) return;
+    if (!user || !isServerReachable() || activeFlush.current) return;
     activeFlush.current = true;
     setSyncing(true);
     setSyncMessage(null);
@@ -171,12 +172,14 @@ export function SyncProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void updateCount();
-    const onOnline = () => void flush();
-    window.addEventListener('online', onOnline);
+    // Synchronize as soon as the local server answers again.
+    const unsubscribe = subscribeServerReachable((reachable) => {
+      if (reachable) void flush();
+    });
     const interval = window.setInterval(() => void flush(), 30_000);
     void flush();
     return () => {
-      window.removeEventListener('online', onOnline);
+      unsubscribe();
       window.clearInterval(interval);
     };
   }, [flush, updateCount]);

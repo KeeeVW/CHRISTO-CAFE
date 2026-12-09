@@ -9,6 +9,7 @@ import {
   Query,
 } from '@nestjs/common';
 import {
+  createCategorySchema,
   createInventoryItemSchema,
   createProductSchema,
   createSupplierSchema,
@@ -16,7 +17,9 @@ import {
   adminReturnsQuerySchema,
   resetBusinessDataSchema,
   inventoryAdjustmentSchema,
+  inventoryMovementsQuerySchema,
   purchaseReceiptSchema,
+  setActiveSchema,
   syncRequestSchema,
   updateUserSchema,
 } from '@christo-cafe/contracts';
@@ -134,7 +137,7 @@ export class BusinessController {
   setProductActive(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body: { active: boolean },
+    @Body(new ZodPipe(setActiveSchema)) body: { active: boolean },
   ) {
     return this.business.setProductActive(user, id, body.active);
   }
@@ -149,7 +152,7 @@ export class BusinessController {
   @Post('admin/categories')
   createCategory(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { name: string },
+    @Body(new ZodPipe(createCategorySchema)) body: { name: string },
   ) {
     return this.business.createCategory(user, body.name);
   }
@@ -180,8 +183,10 @@ export class BusinessController {
 
   @Roles('ADMIN')
   @Get('admin/inventory/movements')
-  inventoryMovements(@Query('itemId') itemId?: string) {
-    return this.business.getInventoryMovements(itemId);
+  inventoryMovements(
+    @Query(new ZodPipe(inventoryMovementsQuerySchema)) query: { itemId?: string },
+  ) {
+    return this.business.getInventoryMovements(query.itemId);
   }
 
   @Roles('ADMIN')
@@ -258,7 +263,7 @@ export class BusinessController {
   setUserActive(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body: { active: boolean },
+    @Body(new ZodPipe(setActiveSchema)) body: { active: boolean },
   ) {
     return this.business.setUserActive(user, id, body.active);
   }
