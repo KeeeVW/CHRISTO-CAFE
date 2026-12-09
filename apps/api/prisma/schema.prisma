@@ -1,0 +1,329 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  CASHIER
+}
+
+enum OrderType {
+  DINE_IN
+  TAKEAWAY
+}
+
+enum PaymentMethod {
+  CASH
+  INSTAPAY
+}
+
+enum MovementSource {
+  PURCHASE
+  SALE
+  ADJUSTMENT
+}
+
+model User {
+  id           String          @id @default(uuid()) @db.Uuid
+  username     String          @unique @db.VarChar(64)
+  displayName  String          @db.VarChar(120)
+  passwordHash String          @db.VarChar(255)
+  role         UserRole
+  active       Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  sessions     Session[]
+  openedShifts Shift[]         @relation("ShiftOpenedBy")
+  closedShifts Shift[]         @relation("ShiftClosedBy")
+  sales        Sale[]
+  returns      ReturnRecord[]
+  purchases    Purchase[]
+  movements    StockMovement[]
+  auditEvents  AuditEvent[]
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  tokenHash String   @unique @db.VarChar(64)
+  userId    String   @db.Uuid
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model Category {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @unique @db.VarChar(100)
+  sortOrder Int       @default(0)
+  active    Boolean   @default(true)
+  products  Product[]
+}
+
+model Product {
+  id                    String          @id @default(uuid()) @db.Uuid
+  name                  String          @db.VarChar(160)
+  sku                   String?         @unique @db.VarChar(64)
+  description           String?         @db.VarChar(500)
+  categoryId            String?         @db.Uuid
+  basePriceMinor        Int?
+  directInventoryItemId String?         @db.Uuid
+  directStockQuantity   Decimal         @default(1) @db.Decimal(16, 3)
+  active                Boolean         @default(true)
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  category              Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  options               ProductOption[]
+  recipe                RecipeLine[]
+  directInventoryItem   InventoryItem?  @relation("ProductDirectStock", fields: [directInventoryItemId], references: [id], onDelete: Restrict)
+  saleLines             SaleLine[]
+  returns               ReturnRecord[]
+
+  @@index([active, categoryId])
+  @@index([name])
+  @@index([directInventoryItemId])
+}
+
+model ProductOption {
+  id                   String  @id @default(uuid()) @db.Uuid
+  productId            String  @db.Uuid
+  name                 String  @db.VarChar(120)
+  priceAdjustmentMinor Int     @default(0)
+  active               Boolean @default(true)
+  product              Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, name])
+  @@index([productId, active])
+}
+
+model InventoryItem {
+  id                   String          @id @default(uuid()) @db.Uuid
+  name                 String          @db.VarChar(160)
+  sku                  String?         @unique @db.VarChar(64)
+  unit                 String          @db.VarChar(32)
+  quantityOnHand       Decimal         @default(0) @db.Decimal(16, 3)
+  reorderThreshold     Decimal         @default(0) @db.Decimal(16, 3)
+  averageUnitCostMinor Decimal?        @db.Decimal(16, 4)
+  active               Boolean         @default(true)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  recipeLines          RecipeLine[]
+  purchaseLines        PurchaseLine[]
+  movements            StockMovement[]
+  units                InventoryUnit[]
+  directProducts       Product[]       @relation("ProductDirectStock")
+
+  @@index([active, name])
+  @@index([quantityOnHand])
+}
+
+model InventoryUnit {
+  id              String        @id @default(uuid()) @db.Uuid
+  inventoryItemId String        @db.Uuid
+  name            String        @db.VarChar(32)
+  factorToBase    Decimal       @db.Decimal(20, 6)
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@unique([inventoryItemId, name])
+  @@index([inventoryItemId])
+}
+
+model RecipeLine {
+  id              String        @id @default(uuid()) @db.Uuid
+  productId       String        @db.Uuid
+  inventoryItemId String        @db.Uuid
+  quantity        Decimal       @db.Decimal(16, 3)
+  product         Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, inventoryItemId])
+  @@index([inventoryItemId])
+}
+
+model Supplier {
+  id        String     @id @default(uuid()) @db.Uuid
+  name      String     @db.VarChar(160)
+  phone     String?    @db.VarChar(40)
+  email     String?    @db.VarChar(254)
+  notes     String?    @db.VarChar(500)
+  active    Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  purchases Purchase[]
+
+  @@index([active, name])
+}
+
+model Purchase {
+  id         String         @id @default(uuid()) @db.Uuid
+  supplierId String         @db.Uuid
+  reference  String?        @db.VarChar(100)
+  receivedBy String         @db.Uuid
+  receivedAt DateTime       @default(now())
+  createdAt  DateTime       @default(now())
+  supplier   Supplier       @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  user       User           @relation(fields: [receivedBy], references: [id], onDelete: Restrict)
+  lines      PurchaseLine[]
+
+  @@index([supplierId, receivedAt])
+  @@index([receivedAt])
+}
+
+model PurchaseLine {
+  id                String        @id @default(uuid()) @db.Uuid
+  purchaseId        String        @db.Uuid
+  inventoryItemId   String        @db.Uuid
+  quantity          Decimal       @db.Decimal(16, 3)
+  unitNameSnapshot  String        @db.VarChar(32)
+  unitCostMinor     Decimal       @db.Decimal(16, 4)
+  baseQuantity      Decimal       @db.Decimal(16, 3)
+  baseUnitCostMinor Decimal       @db.Decimal(16, 4)
+  purchase          Purchase      @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  inventoryItem     InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+
+  @@index([inventoryItemId])
+}
+
+model Shift {
+  id              String           @id @db.Uuid
+  shiftNumber     Int              @unique @default(autoincrement())
+  shiftName       String           @db.VarChar(120)
+  openedBy        String           @db.Uuid
+  closedBy        String?          @db.Uuid
+  openedAt        DateTime
+  closedAt        DateTime?
+  openingCashMinor Int              @default(0)
+  openingNote     String?          @db.VarChar(500)
+  closingNote     String?          @db.VarChar(500)
+  openUser        User             @relation("ShiftOpenedBy", fields: [openedBy], references: [id], onDelete: Restrict)
+  closeUser       User?            @relation("ShiftClosedBy", fields: [closedBy], references: [id], onDelete: Restrict)
+  sales           Sale[]
+  returns         ReturnRecord[]
+  receiptSequence ReceiptSequence?
+
+  @@index([openedBy, openedAt])
+  // The migration adds a partial unique index for the single open terminal shift.
+  @@index([closedAt])
+}
+
+model ReceiptSequence {
+  shiftId    String @id @db.Uuid
+  nextNumber Int
+  shift      Shift  @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+}
+
+model Sale {
+  id            String         @id @db.Uuid
+  receiptNumber Int
+  orderType     OrderType
+  paymentMethod PaymentMethod?
+  customerName  String?        @db.VarChar(120)
+  occurredAt    DateTime
+  recordedAt    DateTime       @default(now())
+  totalMinor    Int
+  costMinor     Decimal?       @db.Decimal(16, 4)
+  shiftId       String         @db.Uuid
+  userId        String         @db.Uuid
+  shift         Shift          @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  lines         SaleLine[]
+  returns       ReturnRecord[]
+
+  @@unique([shiftId, receiptNumber])
+  @@index([occurredAt])
+  @@index([shiftId, occurredAt])
+  @@index([userId, occurredAt])
+}
+
+model SaleLine {
+  id                  String         @id @default(uuid()) @db.Uuid
+  saleId              String         @db.Uuid
+  productId           String         @db.Uuid
+  productNameSnapshot String         @db.VarChar(160)
+  optionNameSnapshot  String?        @db.VarChar(120)
+  quantity            Decimal        @db.Decimal(16, 3)
+  unitPriceMinor      Int
+  lineTotalMinor      Int
+  lineCostMinor       Decimal?       @db.Decimal(16, 4)
+  sale                Sale           @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product             Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  returns             ReturnRecord[]
+
+  @@index([productId, saleId])
+}
+
+model ReturnRecord {
+  id               String    @id @db.Uuid
+  amountMinor      Int
+  returnedQuantity Decimal?  @db.Decimal(16, 3)
+  reason           String    @db.VarChar(500)
+  saleId           String?   @db.Uuid
+  saleLineId       String?   @db.Uuid
+  productId        String?   @db.Uuid
+  shiftId          String?   @db.Uuid
+  userId           String    @db.Uuid
+  occurredAt       DateTime
+  recordedAt       DateTime  @default(now())
+  sale             Sale?     @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleLine         SaleLine? @relation(fields: [saleLineId], references: [id], onDelete: SetNull)
+  product          Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  shift            Shift?    @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  user             User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([occurredAt])
+  @@index([saleId])
+  @@index([saleLineId])
+  @@index([shiftId, occurredAt])
+}
+
+model StockMovement {
+  id              String         @id @default(uuid()) @db.Uuid
+  inventoryItemId String         @db.Uuid
+  quantityDelta   Decimal        @db.Decimal(16, 3)
+  unitCostMinor   Decimal?       @db.Decimal(16, 4)
+  source          MovementSource
+  sourceId        String?        @db.Uuid
+  reason          String?        @db.VarChar(500)
+  createdBy       String         @db.Uuid
+  occurredAt      DateTime
+  createdAt       DateTime       @default(now())
+  inventoryItem   InventoryItem  @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  user            User           @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([inventoryItemId, occurredAt])
+  @@index([source, sourceId])
+}
+
+model AuditEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String   @db.Uuid
+  action     String   @db.VarChar(100)
+  entityType String   @db.VarChar(80)
+  entityId   String   @db.VarChar(64)
+  details    Json?
+  occurredAt DateTime
+  createdAt  DateTime @default(now())
+  actor      User     @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId])
+  @@index([actorId, occurredAt])
+  @@index([occurredAt])
+}
+
+model SyncReceipt {
+  eventId    String   @id @db.Uuid
+  userId     String   @db.Uuid
+  eventType  String   @db.VarChar(32)
+  status     String   @db.VarChar(16)
+  message    String?  @db.VarChar(500)
+  recordedAt DateTime @default(now())
+
+  @@index([userId, recordedAt])
+  @@index([status, recordedAt])
+}

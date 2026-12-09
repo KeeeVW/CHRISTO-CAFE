@@ -1,0 +1,21 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+.turbo/
+.vite/
+*.log
+apps/api/prisma/dev.db
+apps/api/prisma/*.db-journal
+playwright-report/
+test-results/
+release/
+backups/
+
+# Local machine artifacts
+/powershell.exe
+.playwright-mcp/
+apps/.prisma-validation-client/
+*.tsbuildinfo

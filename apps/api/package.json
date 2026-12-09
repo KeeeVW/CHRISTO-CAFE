@@ -1,0 +1,60 @@
+{
+  "name": "@christo-cafe/api",
+  "private": true,
+  "files": [
+    "dist",
+    "prisma"
+  ],
+  "scripts": {
+    "start:dev": "nest start --watch",
+    "build": "nest build",
+    "start": "node dist/main",
+    "start:prod": "node dist/main.js",
+    "migrate:prod": "node node_modules/prisma/build/index.js migrate deploy --schema prisma/schema.prisma",
+    "lint": "eslint \"src/**/*.ts\"",
+    "test": "jest --runInBand",
+    "prisma:generate": "tsx src/scripts/prisma.ts generate",
+    "prisma:migrate": "tsx src/scripts/prisma.ts migrate deploy",
+    "bootstrap": "tsx src/scripts/bootstrap-admin.ts"
+  },
+  "dependencies": {
+    "@christo-cafe/contracts": "workspace:*",
+    "@nestjs/common": "^11.1.6",
+    "@nestjs/core": "^11.1.6",
+    "@nestjs/platform-express": "^11.1.6",
+    "@nestjs/serve-static": "5.0.3",
+    "@prisma/client": "^6.19.0",
+    "bcrypt": "^6.0.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.2",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.6.1",
+    "exceljs": "^4.4.0",
+    "helmet": "^8.1.0",
+    "nestjs-pino": "^4.4.1",
+    "pino-http": "^10.5.0",
+    "pino-pretty": "^13.1.2",
+    "prisma": "6.19.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.37.0",
+    "@nestjs/cli": "^11.0.10",
+    "@nestjs/schematics": "^11.0.8",
+    "@nestjs/testing": "^11.1.6",
+    "@types/bcrypt": "^6.0.0",
+    "@types/cookie-parser": "^1.4.9",
+    "@types/express": "^5.0.3",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^24.7.2",
+    "eslint": "^9.37.0",
+    "jest": "^30.2.0",
+    "supertest": "^7.1.4",
+    "ts-jest": "^29.4.5",
+    "tsx": "^4.20.6",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.1"
+  }
+}

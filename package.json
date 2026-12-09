@@ -1,0 +1,19 @@
+{
+  "name": "christo-cafe",
+  "private": true,
+  "packageManager": "pnpm@12.14.0",
+  "scripts": {
+    "dev": "corepack pnpm --filter @christo-cafe/contracts build && concurrently -k -n api,web -c green,blue \"corepack pnpm --filter @christo-cafe/api start:dev\" \"corepack pnpm --filter @christo-cafe/web dev\"",
+    "build": "corepack pnpm -r build && node scripts/Copy-ChristoCafeWebBuild.cjs",
+    "test": "corepack pnpm -r test",
+    "lint": "corepack pnpm -r lint",
+    "db:generate": "corepack pnpm --filter @christo-cafe/api prisma:generate",
+    "db:migrate": "corepack pnpm --filter @christo-cafe/api prisma:migrate",
+    "db:bootstrap": "corepack pnpm --filter @christo-cafe/api bootstrap"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "prettier": "^3.6.2",
+    "typescript": "~5.9.3"
+  }
+}
