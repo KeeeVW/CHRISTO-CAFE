@@ -240,7 +240,7 @@ describe('CHRISTO CAFE API (integration, isolated test database)', () => {
   });
 
   describe('business workflow', () => {
-    it('runs a shift: products, opening, sale, report, return and closing', async () => {
+    it('runs a shift: products, opening, sale, report, rejected legacy return and closing', async () => {
       const adminCookie = await signIn(admin);
       const cashierCookie = await signIn(cashier);
 
@@ -323,19 +323,22 @@ describe('CHRISTO CAFE API (integration, isolated test database)', () => {
           saleId, saleLineId: sales.body[0].lines[0].id, productId: product.body.id, shiftId,
         },
       }] }).expect(201);
-      expect(returned.body.results[0].status).toBe('SYNCED');
+      // V2: returns were removed. A return still queued on a device is answered with a conflict.
+      expect(returned.body.results[0]).toMatchObject({ status: 'CONFLICT', message: expect.stringContaining('no longer recorded') });
+      expect(await prisma.returnRecord.count()).toBe(0);
 
       const report = await http().get(`/api/shifts/${shiftId}/report`).set('Cookie', adminCookie).expect(200);
       expect(report.body).toMatchObject({
-        salesCount: 1, grossRevenueMinor: 9_000, returnsCount: 1, returnsAmountMinor: 4_500, openingCashMinor: 50_000,
+        salesCount: 1, grossRevenueMinor: 9_000, expensesCount: 0, expensesMinor: 0, openingCashMinor: 50_000,
       });
+      expect(report.body).not.toHaveProperty('returnsCount');
       expect(report.body.grossProfitMinor).toBe(9_000 - 36 * 40);
 
       const overview = await http().get('/api/reports/overview').set('Cookie', adminCookie).expect(200);
       expect(overview.body.currentShift).toMatchObject({ salesCount: 1, salesTotalMinor: 9_000 });
 
-      const adminReturns = await http().get('/api/admin/returns?reason=spill').set('Cookie', adminCookie).expect(200);
-      expect(adminReturns.body.totals).toEqual({ matchingReturns: 1, refundedAmountMinor: 4_500 });
+      await http().get('/api/admin/returns').set('Cookie', adminCookie).expect(404);
+      await http().get('/api/returns').set('Cookie', cashierCookie).expect(404);
 
       await http().get('/api/admin/inventory/movements?itemId=not-a-uuid').set('Cookie', adminCookie).expect(400);
       const movements = await http().get(`/api/admin/inventory/movements?itemId=${beans.body.id}`)
@@ -352,8 +355,9 @@ describe('CHRISTO CAFE API (integration, isolated test database)', () => {
 
       const audit = await http().get('/api/admin/audit').set('Cookie', adminCookie).expect(200);
       expect(audit.body.map((event: { action: string }) => event.action)).toEqual(expect.arrayContaining([
-        'SHIFT_OPENED', 'SALE_COMPLETED', 'RETURN_RECORDED', 'SHIFT_CLOSED', 'PURCHASE_RECEIVED',
+        'SHIFT_OPENED', 'SALE_COMPLETED', 'SHIFT_CLOSED', 'PURCHASE_RECEIVED',
       ]));
+      expect(audit.body.map((event: { action: string }) => event.action)).not.toContain('RETURN_RECORDED');
     });
   });
 });

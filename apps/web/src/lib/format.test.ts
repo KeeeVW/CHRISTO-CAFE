@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { businessDate, businessDayBounds, calendarMonthToday, localDayBounds, monthBounds } from './format';
+import { businessDate, businessDayBounds, businessToday, calendarMonthToday, localDayBounds, monthBounds, periodRange } from './format';
 import {
   cairoBusinessDayBounds,
   cairoCalendarMonth,
@@ -80,5 +80,36 @@ describe('monthBounds', () => {
 
   it('rejects invalid month inputs', () => {
     expect(() => monthBounds('2025-13-03')).toThrow('valid YYYY-MM');
+  });
+});
+
+describe('businessToday and periodRange', () => {
+  it('uses the 08:00 Cairo cutoff exactly once', () => {
+    // Cairo is UTC+2 in December.
+    expect(businessToday(new Date('2026-12-10T05:59:00Z'))).toBe('2026-12-09'); // 07:59 Cairo
+    expect(businessToday(new Date('2026-12-10T06:00:00Z'))).toBe('2026-12-10'); // 08:00 Cairo
+    expect(businessToday(new Date('2026-12-10T11:01:00Z'))).toBe('2026-12-10'); // 13:01 Cairo
+    expect(businessToday(new Date('2026-12-10T21:00:00Z'))).toBe('2026-12-10'); // 23:00 Cairo
+  });
+
+  it('includes the current business day in Today and This month', () => {
+    const now = new Date('2026-12-10T11:01:00Z');
+    const today = periodRange('today', undefined, now);
+    expect(today.fromDate).toBe('2026-12-10');
+    expect(today.from).toBe('2026-12-10T06:00:00.000Z');
+    expect(today.to).toBe('2026-12-11T06:00:00.000Z');
+    const month = periodRange('month', undefined, now);
+    expect([month.fromDate, month.toDate]).toEqual(['2026-12-01', '2026-12-10']);
+    expect(periodRange('yesterday', undefined, now).fromDate).toBe('2026-12-09');
+  });
+});
+
+describe('normalizeDigits', () => {
+  it('turns Arabic-Indic digits and separators into ASCII', async () => {
+    const { normalizeDigits } = await import('./format');
+    expect(normalizeDigits(' ٥٠٠ ')).toBe('500');
+    expect(normalizeDigits('١٢٫٥٠')).toBe('12.50');
+    expect(normalizeDigits('۴۲')).toBe('42');
+    expect(normalizeDigits('75.25')).toBe('75.25');
   });
 });

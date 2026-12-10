@@ -1,5 +1,5 @@
 import type { SafeUser, SyncEvent } from '@christo-cafe/contracts';
-import { enqueueEvent, localDb, scheduleBackgroundSync, type CatalogProduct, type LocalReturn, type LocalSale, type LocalShift } from './offline-db';
+import { enqueueEvent, localDb, scheduleBackgroundSync, type CatalogProduct, type LocalSale, type LocalShift } from './offline-db';
 
 export type CartLine = {
   product: CatalogProduct;
@@ -156,54 +156,4 @@ export async function completeSale(
   };
   await enqueueEvent(user.id, event, localSale);
   return localSale;
-}
-
-export async function recordReturn(
-  user: SafeUser,
-  input: {
-    amountMinor: number;
-    reason: string;
-    saleId: string | null;
-    saleLineId: string | null;
-    productId: string | null;
-    returnedQuantity: number | null;
-    shiftId: string | null;
-  },
-): Promise<LocalReturn> {
-  if (user.role !== 'CASHIER' && user.role !== 'ADMIN') {
-    throw new Error('Only administrators and cashiers can record a return');
-  }
-  const id = crypto.randomUUID();
-  const occurredAt = new Date().toISOString();
-  const result: LocalReturn = {
-    id,
-    userId: user.id,
-    shiftId: input.shiftId,
-    saleId: input.saleId,
-    saleLineId: input.saleLineId,
-    productId: input.productId,
-    returnedQuantity: input.returnedQuantity,
-    amountMinor: input.amountMinor,
-    reason: input.reason.trim(),
-    occurredAt,
-    syncState: 'PENDING',
-  };
-  const event: SyncEvent = {
-    eventId: crypto.randomUUID(),
-    actorId: user.id,
-    type: 'RETURN',
-    occurredAt,
-    payload: {
-      id,
-      amountMinor: input.amountMinor,
-      reason: input.reason.trim(),
-      saleId: input.saleId,
-      saleLineId: input.saleLineId,
-      productId: input.productId,
-      returnedQuantity: input.returnedQuantity == null ? undefined : input.returnedQuantity.toFixed(3).replace(/\.?0+$/, ''),
-      shiftId: input.shiftId,
-    },
-  };
-  await enqueueEvent(user.id, event, result);
-  return result;
 }

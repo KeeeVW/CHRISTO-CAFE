@@ -57,6 +57,17 @@ Details and fixes: [BUGS_AND_FIXES.md](./BUGS_AND_FIXES.md).
 - Live database untouched by testing: all 18 tables' row counts equal the pre-work backup.
 - Final verified backup: `D:\CHRISTO-CAFE-Backups\manual-20261210-005324`.
 
+## V2 upgrade (2026-12-10)
+
+Business-management upgrade on the same stack, ports, scripts and database: English
+admin / Arabic RTL cashier interface, admin analytics overview, expenses with soft delete
+and audit, documented finance formulas, redesigned POS cart, sales and shift history,
+reports with CSV export, products search, inventory and suppliers redesign; returns
+workflow removed (history kept). Additive migration `20261210_v2_expenses_inventory`,
+applied after verified backup `D:\CHRISTO-CAFE-Backups\manual-20261210-015900`.
+See [V2_CHANGELOG.md](./V2_CHANGELOG.md), [V2_IMPLEMENTATION_REPORT.md](./V2_IMPLEMENTATION_REPORT.md)
+and [V2_TEST_REPORT.md](./V2_TEST_REPORT.md).
+
 ## Security notes
 
 - Good: bcrypt passwords, hashed session tokens, HttpOnly SameSite=Strict cookie, origin

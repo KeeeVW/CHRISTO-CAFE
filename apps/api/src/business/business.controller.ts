@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -13,9 +14,21 @@ import {
   createInventoryItemSchema,
   createProductSchema,
   createSupplierSchema,
+  analyticsQuerySchema,
   createUserSchema,
-  adminReturnsQuerySchema,
+  createExpenseSchema,
+  expensesQuerySchema,
+  inventoryHistoryQuerySchema,
+  purchasesQuerySchema,
+  deleteExpenseSchema,
+  expenseCategorySchema,
   resetBusinessDataSchema,
+  simpleInventoryItemSchema,
+  stockMovementSchema,
+  updateExpenseCategorySchema,
+  updateExpenseSchema,
+  updateInventoryItemSchema,
+  updateSupplierSchema,
   inventoryAdjustmentSchema,
   inventoryMovementsQuerySchema,
   purchaseReceiptSchema,
@@ -26,11 +39,18 @@ import {
 import { CurrentUser, Roles } from '../auth/auth.decorators';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { ZodPipe } from '../auth/zod.pipe';
+import { AnalyticsService } from './analytics.service';
 import { BusinessService } from './business.service';
+import { ExpensesService } from './expenses.service';
+import { shiftTypeOf, summarizeFinance } from './finance';
 
 @Controller()
 export class BusinessController {
-  constructor(private readonly business: BusinessService) {}
+  constructor(
+    private readonly business: BusinessService,
+    private readonly analytics: AnalyticsService,
+    private readonly expenses: ExpensesService,
+  ) {}
 
   @Get('catalog')
   catalog() {
@@ -61,19 +81,51 @@ export class BusinessController {
     return this.business.getSales(user, from, to, shiftId, search);
   }
 
-  @Get('returns')
-  returns(
+  @Get('sales/history')
+  salesHistory(
     @CurrentUser() user: AuthenticatedUser,
-    @Query('from') from?: string,
-    @Query('to') to?: string,
-    @Query('shiftId') shiftId?: string,
+    @Query() query: Record<string, string | undefined>,
   ) {
-    return this.business.getReturns(user, from, to, shiftId);
+    return this.business.getSalesHistory(user, query);
   }
 
   @Get('shifts')
-  shifts(@CurrentUser() user: AuthenticatedUser) {
-    return this.business.getShifts(user);
+  async shifts(@CurrentUser() user: AuthenticatedUser) {
+    const shifts = await this.business.getShifts(user);
+    const figures = user.role === 'ADMIN'
+      ? await this.analytics.shiftListFigures(shifts.map((shift) => shift.id))
+      : null;
+    return shifts.map((shift) => {
+      const type = shiftTypeOf({ username: shift.openUser.username, shiftName: shift.shiftName, openedAt: shift.openedAt });
+      const figure = figures?.get(shift.id);
+      if (!figure) return { ...shift, type };
+      const finance = summarizeFinance(figure.finance);
+      return {
+        ...shift,
+        type,
+        averageOrderMinor: finance.averageOrderMinor,
+        costedRevenueMinor: finance.costedRevenueMinor,
+        uncostedRevenueMinor: finance.uncostedRevenueMinor,
+        costComplete: finance.costComplete,
+        grossProfitMinor: finance.grossProfitMinor,
+        expensesMinor: finance.expensesMinor,
+        expensesCount: finance.expensesCount,
+        netOperatingMinor: finance.netOperatingMinor,
+      };
+    });
+  }
+
+  @Get('shifts/current/summary')
+  currentShiftSummary(@CurrentUser() user: AuthenticatedUser) {
+    return this.analytics.getCurrentShiftSummary(user);
+  }
+
+  @Get('shifts/:id/summary')
+  shiftSummary(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.analytics.getShiftSummary(user, id);
   }
 
   @Get('shifts/:id/report')
@@ -105,6 +157,80 @@ export class BusinessController {
   @Get('reports/overview')
   overview(@CurrentUser() user: AuthenticatedUser) {
     return this.business.getOverview(user);
+  }
+
+  @Roles('ADMIN')
+  @Get('reports/analytics')
+  analyticsReport(@Query(new ZodPipe(analyticsQuerySchema)) query: unknown) {
+    return this.analytics.getAnalytics(query);
+  }
+
+  // ---------------------------------------------------------------- expenses (administrators)
+
+  @Roles('ADMIN')
+  @Get('admin/expenses/categories')
+  expenseCategories() {
+    return this.expenses.categories();
+  }
+
+  @Roles('ADMIN')
+  @Post('admin/expenses/categories')
+  createExpenseCategory(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodPipe(expenseCategorySchema)) body: unknown,
+  ) {
+    return this.expenses.createCategory(user, body);
+  }
+
+  @Roles('ADMIN')
+  @Patch('admin/expenses/categories/:id')
+  updateExpenseCategory(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(updateExpenseCategorySchema)) body: unknown,
+  ) {
+    return this.expenses.updateCategory(user, id, body);
+  }
+
+  @Roles('ADMIN')
+  @Get('admin/expenses')
+  expensesList(@Query(new ZodPipe(expensesQuerySchema)) query: unknown) {
+    return this.expenses.list(query);
+  }
+
+  @Roles('ADMIN')
+  @Post('admin/expenses')
+  createExpense(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodPipe(createExpenseSchema)) body: unknown,
+  ) {
+    return this.expenses.create(user, body);
+  }
+
+  @Roles('ADMIN')
+  @Get('admin/expenses/:id')
+  expense(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.expenses.get(id);
+  }
+
+  @Roles('ADMIN')
+  @Patch('admin/expenses/:id')
+  updateExpense(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(updateExpenseSchema)) body: unknown,
+  ) {
+    return this.expenses.update(user, id, body);
+  }
+
+  @Roles('ADMIN')
+  @Delete('admin/expenses/:id')
+  deleteExpense(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(deleteExpenseSchema)) body: unknown,
+  ) {
+    return this.expenses.remove(user, id, body);
   }
 
   @Roles('ADMIN')
@@ -173,6 +299,40 @@ export class BusinessController {
   }
 
   @Roles('ADMIN')
+  @Post('admin/inventory/items')
+  createSimpleInventoryItem(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodPipe(simpleInventoryItemSchema)) body: unknown,
+  ) {
+    return this.business.createSimpleInventoryItem(user, body);
+  }
+
+  @Roles('ADMIN')
+  @Post('admin/inventory/stock-movements')
+  recordStockMovement(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodPipe(stockMovementSchema)) body: unknown,
+  ) {
+    return this.business.recordStockMovement(user, body);
+  }
+
+  @Roles('ADMIN')
+  @Get('admin/inventory/history')
+  inventoryHistory(@Query(new ZodPipe(inventoryHistoryQuerySchema)) query: unknown) {
+    return this.business.getInventoryHistory(query);
+  }
+
+  @Roles('ADMIN')
+  @Patch('admin/inventory/:id')
+  updateInventoryItem(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(updateInventoryItemSchema)) body: unknown,
+  ) {
+    return this.business.updateInventoryItem(user, id, body);
+  }
+
+  @Roles('ADMIN')
   @Post('admin/inventory/adjust')
   adjustInventory(
     @CurrentUser() user: AuthenticatedUser,
@@ -191,8 +351,24 @@ export class BusinessController {
 
   @Roles('ADMIN')
   @Get('admin/suppliers')
-  suppliers() {
-    return this.business.getSuppliers();
+  suppliers(@Query('search') search?: string) {
+    return this.business.getSuppliers(search);
+  }
+
+  @Roles('ADMIN')
+  @Get('admin/suppliers/:id')
+  supplier(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.business.getSupplier(id);
+  }
+
+  @Roles('ADMIN')
+  @Patch('admin/suppliers/:id')
+  updateSupplier(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(updateSupplierSchema)) body: unknown,
+  ) {
+    return this.business.updateSupplier(user, id, body);
   }
 
   @Roles('ADMIN')
@@ -215,23 +391,14 @@ export class BusinessController {
 
   @Roles('ADMIN')
   @Get('admin/purchases')
-  purchases() {
-    return this.business.getPurchases();
+  purchases(@Query(new ZodPipe(purchasesQuerySchema)) query: unknown) {
+    return this.business.getPurchases(query);
   }
 
   @Roles('ADMIN')
   @Get('admin/users')
   users() {
     return this.business.getUsers();
-  }
-
-  @Roles('ADMIN')
-  @Get('admin/returns')
-  adminReturns(
-    @CurrentUser() user: AuthenticatedUser,
-    @Query(new ZodPipe(adminReturnsQuerySchema)) query: unknown,
-  ) {
-    return this.business.getAdminReturns(user, query);
   }
 
   @Roles('ADMIN')

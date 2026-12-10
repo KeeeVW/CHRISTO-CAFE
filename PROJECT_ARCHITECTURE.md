@@ -71,9 +71,17 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
 - `GET /api/health` (public) runs `SELECT 1`; returns 200 `{status:'ok', database:'ok'}`
   or 503 when the database is unavailable.
 - Modules: `auth` (login/logout/me) and `business` — cashier endpoints (catalog, sales,
-  shifts, returns, sync, reports, overview) plus the administrator endpoints under
-  `/api/admin/...` (products, categories, users, inventory, suppliers, purchases,
-  returns, audit).
+  sales history, shifts and shift summaries, sync, reports, overview) plus the
+  administrator endpoints under `/api/admin/...` (products, categories, users, expenses
+  and expense categories, inventory and stock movements, suppliers, purchases, audit)
+  and `/api/reports/analytics`. Every admin route carries `@Roles('ADMIN')`; cashiers can
+  read only their own sales and shift summaries.
+- Business services: `business.service.ts` (sales, shifts, catalog, inventory,
+  suppliers), `expenses.service.ts`, `analytics.service.ts`, and `finance.ts` — the one
+  place that defines revenue, costed revenue, COGS, gross profit, margin, expenses,
+  net result and purchases (see [V2_CHANGELOG.md](./V2_CHANGELOG.md)).
+- Returns (V2): the endpoints were removed; a `RETURN` event still queued on a device is
+  answered with 409 and nothing is written. Historical return tables are kept.
 
 ### Authentication and authorization
 
@@ -97,13 +105,17 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
   re-checked every 30 s (5 s while unreachable) and on focus/online events. TanStack
   Query uses `networkMode: 'always'` so a missing internet connection never pauses
   requests to the local server.
-- Sales, shift open/close and returns are written to IndexedDB first and sent through
+- Sales and shift open/close are written to IndexedDB first and sent through
   `/api/sync` (idempotent; the server keeps `SyncReceipt`s). If the server is
   unreachable they stay queued with provisional receipt numbers and sync automatically
   when it is back.
 - Offline sign-in: after a successful online sign-in the browser keeps a PBKDF2-derived
   credential verifier for that account, so the same user can sign in while the server
   is down.
+- **Language:** `src/lib/i18n.ts` uses the English text as the key. Administrators get
+  English (`dir="ltr"`); cashiers get Egyptian Arabic (`lang="ar-EG" dir="rtl"`). Known
+  server error messages are translated by `tError`; a test checks that every `t('…')`
+  string on cashier screens has a translation.
 - The service worker (Workbox precache) lets the app shell load even with the server
   stopped. IndexedDB and the service worker are per origin: use `http://localhost:5800`.
 
@@ -112,7 +124,9 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
 - Prisma migrations in `apps/api/prisma/migrations` (applied with
   `prisma migrate deploy`; no reset/dev commands are used in scripts).
 - Money is stored in integer minor units; business days run 08:00–08:00 Africa/Cairo.
-- Sales and returns are immutable; returns are separate records.
+- Sales are immutable. Historical returns are separate records (read-only since V2).
+- Expenses are soft-deleted (`deletedAt`, `deletedBy`, `deleteReason`) and audited;
+  deleted expenses are excluded from totals. Supplier purchases are stock, not expenses.
 - Backups (`scripts/Backup-ChristoCafe.ps1`): custom-format `pg_dump`, CSV per table,
   Excel workbook, `manifest.json` with SHA-256 and row counts. Triggered daily by the
   scheduled task, at every shift opening by the API, and manually.
@@ -123,9 +137,9 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
 
 | Suite | Command | Scope |
 | --- | --- | --- |
-| API unit (Jest) | `pnpm --filter @christo-cafe/api test` | auth service, business rules |
-| API end-to-end (Jest + supertest) | `pnpm test:e2e` | real NestJS app against `christo_cafe_test` |
-| Web unit (Vitest + jsdom) | `pnpm --filter @christo-cafe/web test` | connectivity, offline merge, pages |
+| API unit (Jest) | `pnpm --filter @christo-cafe/api test` | auth service, business rules, finance formulas, returns removal |
+| API end-to-end (Jest + supertest) | `pnpm test:e2e` | real NestJS app against `christo_cafe_test`, incl. V2 expenses, inventory, purchases, analytics, permissions |
+| Web unit (Vitest + jsdom) | `pnpm --filter @christo-cafe/web test` | connectivity, offline merge, pages, CSV export, Arabic coverage, business-day ranges |
 
 ## Standalone package
 

@@ -76,20 +76,19 @@ describe('business query invalidation', () => {
     client.clear();
   });
 
-  it('targets returns and shift totals without invalidating product management', async () => {
+  it('refreshes expense lists, analytics, and shift finance after an expense change', async () => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const client = new QueryClient();
     const keys = [
-      businessQueryKeys.dashboard,
-      businessQueryKeys.returns,
-      businessQueryKeys.salesHistoryReturns,
+      businessQueryKeys.expenses,
+      businessQueryKeys.analytics,
       businessQueryKeys.shifts,
-      businessQueryKeys.salesReport,
+      businessQueryKeys.shiftSummary,
       businessQueryKeys.inventory,
     ] as const;
     for (const key of keys) client.setQueryData(key, 'cached');
 
-    await refreshBusinessData(client, 'return');
+    await refreshBusinessData(client, 'expense');
 
     for (const key of keys.slice(0, -1)) {
       expect(client.getQueryState(key)?.isInvalidated).toBe(true);
@@ -123,7 +122,7 @@ describe('business query invalidation', () => {
 
   it('maps foreground/background sync events to the same mutation refresh rules', () => {
     expect(businessChangesForSyncEvent('SALE')).toBe('sale');
-    expect(businessChangesForSyncEvent('RETURN')).toBe('return');
+    expect(businessChangesForSyncEvent('RETURN')).toBe('sale');
     expect(businessChangesForSyncEvent('SHIFT_OPEN')).toBe('shift');
     expect(businessChangesForSyncEvent('SHIFT_CLOSE')).toBe('shift');
   });

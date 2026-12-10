@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { LocalReturn, LocalSale, LocalShift } from '../lib/offline-db';
+import type { LocalSale, LocalShift } from '../lib/offline-db';
 import { cairoGreeting, mergePendingOverview, type Overview } from './dashboard-page';
 
 const baseline: Overview = {
@@ -16,24 +16,18 @@ const baseline: Overview = {
   currentShift: {
     salesCount: 2,
     salesTotalMinor: 10000,
-    returnsCount: 0,
-    returnTotalMinor: 0,
     grossProfitMinor: 4000,
     topProducts: [{ productId: 'coffee', productName: 'Coffee', quantity: '2', salesMinor: 10000 }],
   },
   businessDay: {
     salesCount: 4,
     salesTotalMinor: 20000,
-    returnsCount: 1,
-    returnTotalMinor: 500,
     grossProfitMinor: 8000,
     topProducts: [],
   },
   monthToDate: {
     salesCount: 10,
     salesTotalMinor: 50000,
-    returnsCount: 2,
-    returnTotalMinor: 1000,
     grossProfitMinor: 20000,
     topProducts: [],
   },
@@ -68,46 +62,27 @@ const sale: LocalSale = {
   }],
 };
 
-const returnRecord: LocalReturn = {
-  id: 'return-1',
-  userId: 'cashier-1',
-  shiftId: 'shift-1',
-  saleId: 'sale-1',
-  productId: 'coffee',
-  amountMinor: 200,
-  reason: 'Test return',
-  occurredAt: '2026-10-24T12:05:00.000Z',
-  syncState: 'PENDING',
-};
-
 describe('mergePendingOverview', () => {
-  it('includes locally saved sale and return in shift, business-day, and monthly metrics', () => {
+  it('includes a locally saved sale in shift, business-day, and monthly metrics', () => {
     const merged = mergePendingOverview(
       baseline,
       'cashier-1',
       'CASHIER',
       [shift],
       [sale],
-      [returnRecord],
     );
 
     expect(merged.currentShift.salesCount).toBe(3);
     expect(merged.currentShift.salesTotalMinor).toBe(11500);
-    expect(merged.currentShift.returnsCount).toBe(1);
-    expect(merged.currentShift.returnTotalMinor).toBe(200);
     expect(merged.currentShift.grossProfitMinor).toBeNull();
     expect(merged.currentShift.topProducts[0]).toMatchObject({ productId: 'coffee', quantity: '3' });
     expect(merged.businessDay).toMatchObject({
       salesCount: 5,
       salesTotalMinor: 21500,
-      returnsCount: 2,
-      returnTotalMinor: 700,
     });
     expect(merged.monthToDate).toMatchObject({
       salesCount: 11,
       salesTotalMinor: 51500,
-      returnsCount: 3,
-      returnTotalMinor: 1200,
     });
   });
 
@@ -118,23 +93,17 @@ describe('mergePendingOverview', () => {
         ...baseline.currentShift,
         salesCount: 3,
         salesTotalMinor: 11500,
-        returnsCount: 1,
-        returnTotalMinor: 200,
         grossProfitMinor: 4000,
       },
       businessDay: {
         ...baseline.businessDay!,
         salesCount: 5,
         salesTotalMinor: 21500,
-        returnsCount: 2,
-        returnTotalMinor: 700,
       },
       monthToDate: {
         ...baseline.monthToDate!,
         salesCount: 11,
         salesTotalMinor: 51500,
-        returnsCount: 3,
-        returnTotalMinor: 1200,
       },
     };
     const merged = mergePendingOverview(
@@ -143,7 +112,6 @@ describe('mergePendingOverview', () => {
       'CASHIER',
       [shift],
       [{ ...sale, syncState: 'SYNCED' }],
-      [{ ...returnRecord, syncState: 'SYNCED' }],
     );
 
     expect(merged.currentShift).toEqual(reconciledServer.currentShift);
@@ -158,7 +126,6 @@ describe('mergePendingOverview', () => {
       'CASHIER',
       [{ ...shift, closedAt: '2026-10-24T13:00:00.000Z' }],
       [],
-      [],
     );
 
     expect(merged.activeShift).toBeNull();
@@ -172,7 +139,6 @@ describe('mergePendingOverview', () => {
       'CASHIER',
       [shift],
       [sale],
-      [],
     );
 
     expect(merged.activeShift?.id).toBe('shift-1');
@@ -186,7 +152,6 @@ describe('mergePendingOverview', () => {
       'CASHIER',
       [],
       [{ ...sale, userId: 'cashier-2' }],
-      [{ ...returnRecord, userId: 'cashier-2' }],
     );
 
     expect(merged.currentShift).toEqual(baseline.currentShift);
@@ -204,7 +169,6 @@ describe('mergePendingOverview', () => {
       'CASHIER',
       [shift],
       [priorBusinessDaySale],
-      [],
     );
 
     expect(merged.businessDay?.salesCount).toBe(4);

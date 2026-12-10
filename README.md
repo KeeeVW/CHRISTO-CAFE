@@ -4,7 +4,9 @@
 
 Project documents: [audit](./PROJECT_AUDIT.md) · [architecture](./PROJECT_ARCHITECTURE.md) · [bugs and fixes](./BUGS_AND_FIXES.md) · [cleanup log](./CLEANUP_LOG.md) · [verification](./VERIFICATION_REPORT.md).
 
-CHRISTO CAFE is a local point-of-sale and cafe operations app with cashier sales, returns, shifts, product and recipe setup, inventory, suppliers, purchases, and reporting. Its React PWA supports locally queued cashier activity and later synchronization. The NestJS API uses PostgreSQL through Prisma.
+Version 2: [changelog](./V2_CHANGELOG.md) · [implementation report](./V2_IMPLEMENTATION_REPORT.md) · [test report](./V2_TEST_REPORT.md).
+
+CHRISTO CAFE is a local point-of-sale and cafe operations app with cashier sales, shifts (Morning/Night), expenses, product and recipe setup, inventory, suppliers, purchases, analytics and reporting. Administrator screens are in English; cashier screens are in Egyptian Arabic (right-to-left). The returns workflow was removed in V2; historical return records are kept. Its React PWA supports locally queued cashier activity and later synchronization. The NestJS API uses PostgreSQL through Prisma.
 
 ## Windows deployment
 

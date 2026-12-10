@@ -2,7 +2,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Printer, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { isServerReachable } from '../lib/connectivity';
-import { businessDate, dateTime, money } from '../lib/format';
+import { businessDate, dateTime, money, numberText } from '../lib/format';
+import { t, tError } from '../lib/i18n';
+import type { ShiftSummary } from '../lib/analytics';
 import { businessQueryKeys } from '../lib/business-query-cache';
 import { localDb, type LocalShift } from '../lib/offline-db';
 import type { SyncEvent } from '@christo-cafe/contracts';
@@ -19,9 +21,8 @@ type ShiftReportData = {
   salesCount: number;
   saleIds?: string[];
   grossRevenueMinor: number;
-  returnsCount: number;
-  returnIds?: string[];
-  returnsAmountMinor: number;
+  expensesCount?: number;
+  expensesMinor?: number;
   grossProfitMinor: number | null;
   grossProfitUnavailableReason?: string;
   salesWithMissingCost: number | null;
@@ -33,7 +34,6 @@ type LocalShiftDetails = LocalShift & { shiftNumber?: number };
 
 function eventMatchesShift(event: SyncEvent, shiftId: string): boolean {
   if (event.type === 'SALE') return event.payload.shiftId === shiftId;
-  if (event.type === 'RETURN') return event.payload.shiftId === shiftId;
   return event.payload.id === shiftId;
 }
 
@@ -42,14 +42,12 @@ async function loadShiftReport(
   currentUser: { id: string; username: string; displayName: string; role: 'ADMIN' | 'CASHIER' },
 ): Promise<ShiftReportData> {
   const localShift = await localDb.shifts.get(shift.id);
-  const [localSales, localReturns, outbox, cachedUser] = await Promise.all([
+  const [localSales, outbox, cachedUser] = await Promise.all([
     localDb.sales.where('shiftId').equals(shift.id).toArray(),
-    localDb.returns.toArray().then((records) => records.filter((record) => record.shiftId === shift.id)),
     localDb.outbox.toArray(),
     localDb.offlineUsers.get(shift.userId),
   ]);
   const pendingSales = localSales.filter((sale) => sale.syncState !== 'SYNCED');
-  const pendingReturns = localReturns.filter((record) => record.syncState !== 'SYNCED');
   const pendingRecordCount = outbox.filter((entry) =>
     entry.state !== 'SYNCED' && eventMatchesShift(entry.event, shift.id),
   ).length;
@@ -66,17 +64,12 @@ async function loadShiftReport(
         `/shifts/${encodeURIComponent(shift.id)}/report`,
       );
       const storedSaleIds = new Set(report.saleIds ?? []);
-      const storedReturnIds = new Set(report.returnIds ?? []);
       const notYetStoredSales = pendingSales.filter((sale) => !storedSaleIds.has(sale.id));
-      const notYetStoredReturns = pendingReturns.filter((record) => !storedReturnIds.has(record.id));
       return {
         ...report,
         salesCount: report.salesCount + notYetStoredSales.length,
         grossRevenueMinor: report.grossRevenueMinor
           + notYetStoredSales.reduce((total, sale) => total + sale.totalMinor, 0),
-        returnsCount: report.returnsCount + notYetStoredReturns.length,
-        returnsAmountMinor: report.returnsAmountMinor
-          + notYetStoredReturns.reduce((total, record) => total + record.amountMinor, 0),
         grossProfitMinor: notYetStoredSales.length ? null : report.grossProfitMinor,
         grossProfitUnavailableReason: notYetStoredSales.length
           ? 'Pending sales do not have synchronized inventory costs yet'
@@ -102,7 +95,6 @@ async function loadShiftReport(
 
   if (!localShift) throw new Error('This shift is not available in the saved offline data.');
   const sales = localSales;
-  const returns = localReturns;
   return {
     id: shift.id,
     shiftNumber: shift.shiftNumber ?? localShift.shiftNumber,
@@ -113,8 +105,6 @@ async function loadShiftReport(
     cashier,
     salesCount: sales.length,
     grossRevenueMinor: sales.reduce((total, sale) => total + sale.totalMinor, 0),
-    returnsCount: returns.length,
-    returnsAmountMinor: returns.reduce((total, record) => total + record.amountMinor, 0),
     grossProfitMinor: null,
     grossProfitUnavailableReason: 'Unavailable while offline',
     salesWithMissingCost: null,
@@ -128,7 +118,7 @@ function shiftDuration(openedAt: string, closedAt: string | null): string {
   const minutes = Math.max(0, Math.floor((end.getTime() - new Date(openedAt).getTime()) / 60_000));
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
-  return hours ? `${hours}h ${remainingMinutes}m` : `${remainingMinutes}m`;
+  return t('{hours}h {minutes}m', { hours: numberText(hours), minutes: numberText(remainingMinutes) });
 }
 
 export function ShiftReportDialog({
@@ -140,11 +130,44 @@ export function ShiftReportDialog({
   currentUser: { id: string; username: string; displayName: string; role: 'ADMIN' | 'CASHIER' };
   onClose: () => void;
 }) {
+  const admin = currentUser.role === 'ADMIN';
   const report = useQuery({
     queryKey: [...businessQueryKeys.shiftReport, shift.id],
     queryFn: () => loadShiftReport(shift, currentUser),
   });
+  // Administrators get the same finance figures as Shift history (costed-sales gross profit, expenses, net).
+  const summary = useQuery({
+    queryKey: ['shift-summary', shift.id],
+    queryFn: () => api<ShiftSummary>(`/shifts/${encodeURIComponent(shift.id)}/summary`),
+    enabled: admin && isServerReachable() && !(report.data?.pendingRecordCount),
+    retry: false,
+  });
   const data = report.data;
+  const finance = admin && !data?.offline && !data?.pendingRecordCount ? summary.data?.finance : undefined;
+  const cashierLabel = data ? `${data.cashier.displayName}${data.cashier.username ? ` (${data.cashier.username})` : ''}` : '';
+  const shiftLabel = data ? `${data.shiftNumber ? `${t('Shift #{number}', { number: data.shiftNumber })} · ` : ''}${data.shiftName}` : '';
+  const syncText = data
+    ? data.pendingRecordCount
+      ? t('{count} records waiting to be sent', { count: numberText(data.pendingRecordCount) })
+      : data.offline ? t('Offline · saved records shown') : t('All records sent')
+    : '';
+  const profitText = finance
+    ? `${money(finance.grossProfitMinor ?? 0)}${finance.costComplete ? '' : ' (costed sales only)'}`
+    : data?.grossProfitMinor == null
+      ? t(data?.grossProfitUnavailableReason ?? 'Unavailable')
+      : money(data.grossProfitMinor);
+  const rows: Array<[string, string]> = data ? [
+    [t('Completed receipts'), numberText(data.salesCount)],
+    [t('Sales total'), money(data.grossRevenueMinor)],
+    ...(admin ? [
+      ...(finance ? [['Cost of goods sold', money(finance.cogsMinor ?? 0)] as [string, string]] : []),
+      ['Gross profit', profitText] as [string, string],
+      ...(finance && !finance.costComplete ? [['Sales without cost data', money(finance.uncostedRevenueMinor ?? 0)] as [string, string]] : []),
+      ['Expenses', `${numberText(data.expensesCount ?? 0)} · ${money(finance?.expensesMinor ?? data.expensesMinor ?? 0)}`] as [string, string],
+      ...(finance ? [['Net result (gross profit − expenses)', money(finance.netOperatingMinor ?? 0)] as [string, string]] : []),
+    ] : []),
+    [t('Synchronization'), syncText],
+  ] : [];
 
   return (
     <div className="shift-report-overlay fixed inset-0 z-50 overflow-y-auto bg-black/40 p-4">
@@ -152,46 +175,32 @@ export function ShiftReportDialog({
         <Card className="no-print w-full p-5">
           <div className="mb-5 flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-cafe-copper">Shift history</p>
-              <h2 className="mt-1 font-display text-2xl font-semibold">Shift report</h2>
-              <p className="mt-1 text-sm text-cafe-muted">This report is for the selected historical shift.</p>
+              <p className="text-xs font-bold uppercase tracking-wider text-cafe-copper">{t('Shift history')}</p>
+              <h2 className="mt-1 font-display text-2xl font-semibold">{t('Shift report')}</h2>
+              <p className="mt-1 text-sm text-cafe-muted">{t('This report is for the selected shift.')}</p>
             </div>
-            <button type="button" aria-label="Close shift report" onClick={onClose} className="rounded-lg p-2 text-cafe-muted hover:bg-cafe-cream"><X size={18} /></button>
+            <button type="button" aria-label={t('Close')} onClick={onClose} className="rounded-lg p-2 text-cafe-muted hover:bg-cafe-cream"><X size={18} /></button>
           </div>
-          {report.isLoading && <p className="py-8 text-sm text-cafe-muted">Loading shift totals…</p>}
-          {report.error && <ErrorMessage>{report.error instanceof Error ? report.error.message : 'Could not load this shift report.'}</ErrorMessage>}
+          {report.isLoading && <p className="py-8 text-sm text-cafe-muted">{t('Loading…')}</p>}
+          {report.error && <ErrorMessage>{tError(report.error instanceof Error ? report.error.message : 'Could not load this shift report.')}</ErrorMessage>}
           {data && (
             <>
               <div className="mb-4 grid gap-3 sm:grid-cols-2">
-                <Info label="Shift" value={`${data.shiftNumber ? `#${data.shiftNumber} · ` : ''}${data.shiftName}`} />
-                <Info label="Business date (Cairo)" value={businessDate(data.openedAt)} />
-                <Info label="Cashier / account" value={`${data.cashier.displayName}${data.cashier.username ? ` (${data.cashier.username})` : ''}`} />
-                <Info label="Duration" value={shiftDuration(data.openedAt, data.closedAt)} />
-                <Info label="Opened" value={dateTime(data.openedAt)} />
-                <Info label="Closed" value={data.closedAt ? dateTime(data.closedAt) : 'Still open'} />
-                <Info label="Opening cash" value={money(data.openingCashMinor)} />
+                <Info label={t('Shift')} value={shiftLabel} />
+                <Info label={t('Business date')} value={businessDate(data.openedAt)} />
+                <Info label={t('Cashier')} value={cashierLabel} />
+                <Info label={t('Duration')} value={shiftDuration(data.openedAt, data.closedAt)} />
+                <Info label={t('Opened')} value={dateTime(data.openedAt)} />
+                <Info label={t('Closed')} value={data.closedAt ? dateTime(data.closedAt) : t('Still open')} />
+                <Info label={t('Opening cash')} value={money(data.openingCashMinor)} />
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                <Info label="Completed receipts" value={String(data.salesCount)} />
-                <Info label="Sales total" value={money(data.grossRevenueMinor)} />
-                <Info label="Returns" value={`${data.returnsCount} · ${money(data.returnsAmountMinor)}`} />
-                <Info
-                  label="Gross profit"
-                  value={data.grossProfitMinor == null
-                    ? data.grossProfitUnavailableReason ?? 'Unavailable'
-                    : money(data.grossProfitMinor)}
-                />
-                <Info
-                  label="Synchronization"
-                  value={data.pendingRecordCount
-                    ? `${data.pendingRecordCount} record${data.pendingRecordCount === 1 ? '' : 's'} pending synchronization`
-                    : data.offline ? 'Offline · saved records shown' : 'All available records synchronized'}
-                />
+                {rows.map(([label, value]) => <Info key={label} label={label} value={value} />)}
               </div>
-              {data.offline && <p className="mt-3 text-xs text-cafe-muted">Offline report totals use locally available records. Inventory-cost profit is unavailable offline.</p>}
+              {data.offline && <p className="mt-3 text-xs text-cafe-muted">{t('Offline totals use the records saved on this device.')}</p>}
               <div className="mt-5 flex justify-end gap-2">
-                <Button variant="secondary" onClick={onClose}>Close</Button>
-                <Button onClick={() => window.print()}><Printer size={15} /> Print Shift Report</Button>
+                <Button variant="secondary" onClick={onClose}>{t('Close')}</Button>
+                <Button onClick={() => window.print()}><Printer size={15} /> {t('Print report')}</Button>
               </div>
             </>
           )}
@@ -201,33 +210,24 @@ export function ShiftReportDialog({
           <article id="shift-report-print" className="shift-report-print">
             <header className="shift-report-heading">
               <p className="shift-report-brand">CHRISTO CAFE</p>
-              <h1>Shift Report</h1>
-              <p>{data.shiftNumber ? `Shift #${data.shiftNumber} · ` : ''}{data.shiftName}</p>
+              <h1>{t('Shift report')}</h1>
+              <p>{shiftLabel}</p>
             </header>
             <section className="shift-report-grid">
-              <Info label="Business date (Africa/Cairo)" value={businessDate(data.openedAt)} />
-              <Info label="Cashier / account" value={`${data.cashier.displayName}${data.cashier.username ? ` (${data.cashier.username})` : ''}`} />
-              <Info label="Opened" value={dateTime(data.openedAt)} />
-              <Info label="Closed" value={data.closedAt ? dateTime(data.closedAt) : 'Still open'} />
-              <Info label="Duration" value={shiftDuration(data.openedAt, data.closedAt)} />
-              <Info label="Opening cash" value={money(data.openingCashMinor)} />
+              <Info label={t('Business date')} value={businessDate(data.openedAt)} />
+              <Info label={t('Cashier')} value={cashierLabel} />
+              <Info label={t('Opened')} value={dateTime(data.openedAt)} />
+              <Info label={t('Closed')} value={data.closedAt ? dateTime(data.closedAt) : t('Still open')} />
+              <Info label={t('Duration')} value={shiftDuration(data.openedAt, data.closedAt)} />
+              <Info label={t('Opening cash')} value={money(data.openingCashMinor)} />
             </section>
-            <h2>Shift totals</h2>
+            <h2>{t('Shift totals')}</h2>
             <table>
               <tbody>
-                <tr><th>Completed receipts</th><td>{data.salesCount}</td></tr>
-                <tr><th>Sales total</th><td>{money(data.grossRevenueMinor)}</td></tr>
-                <tr><th>Return count</th><td>{data.returnsCount}</td></tr>
-                <tr><th>Return total</th><td>{money(data.returnsAmountMinor)}</td></tr>
-                <tr><th>Gross profit</th><td>{data.grossProfitMinor == null
-                  ? data.grossProfitUnavailableReason ?? 'Unavailable'
-                  : money(data.grossProfitMinor)}</td></tr>
-                <tr><th>Synchronization</th><td>{data.pendingRecordCount
-                  ? `${data.pendingRecordCount} record(s) pending`
-                  : data.offline ? 'Offline · locally available records' : 'No records pending'}</td></tr>
+                {rows.map(([label, value]) => <tr key={label}><th>{label}</th><td>{value}</td></tr>)}
               </tbody>
             </table>
-            <footer>Generated {new Intl.DateTimeFormat('en-EG', { timeZone: 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(new Date())} · CHRISTO CAFE</footer>
+            <footer>{t('Printed')} {dateTime(new Date().toISOString())} · CHRISTO CAFE</footer>
           </article>
         )}
       </div>

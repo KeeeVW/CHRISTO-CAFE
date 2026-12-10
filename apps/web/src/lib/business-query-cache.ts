@@ -6,8 +6,11 @@ export const businessQueryKeys = {
   dashboard: ['dashboard-overview'] as const,
   sales: ['sales'] as const,
   salesHistoryShifts: ['sales-history-shifts'] as const,
-  salesHistoryReturns: ['sales-history-returns'] as const,
-  returns: ['returns'] as const,
+  salesHistory: ['sales-history'] as const,
+  salesHistoryPending: ['sales-history-pending'] as const,
+  shiftSummary: ['shift-summary'] as const,
+  analytics: ['analytics'] as const,
+  expenses: ['expenses'] as const,
   shifts: ['shifts'] as const,
   salesReport: ['sales-report'] as const,
   shiftReport: ['shift-report'] as const,
@@ -23,7 +26,7 @@ export const businessQueryKeys = {
 
 export type BusinessDataChange =
   | 'sale'
-  | 'return'
+  | 'expense'
   | 'shift'
   | 'product'
   | 'category'
@@ -34,8 +37,8 @@ export type BusinessDataChange =
   | 'reset';
 
 export function businessChangesForSyncEvent(type: 'SALE' | 'RETURN' | 'SHIFT_OPEN' | 'SHIFT_CLOSE'): BusinessDataChange {
-  if (type === 'SALE') return 'sale';
-  if (type === 'RETURN') return 'return';
+  // RETURN is a legacy event type: the server now rejects it, so it changes the same views as a sale attempt.
+  if (type === 'SALE' || type === 'RETURN') return 'sale';
   return 'shift';
 }
 
@@ -50,14 +53,16 @@ const queryKeysByChange: Record<BusinessDataChange, readonly QueryKey[]> = {
     businessQueryKeys.catalog,
     businessQueryKeys.inventory,
     businessQueryKeys.movements,
+    businessQueryKeys.salesHistory,
+    businessQueryKeys.salesHistoryPending,
+    businessQueryKeys.shiftSummary,
+    businessQueryKeys.analytics,
   ],
-  return: [
-    businessQueryKeys.dashboard,
-    businessQueryKeys.returns,
-    businessQueryKeys.salesHistoryReturns,
-    businessQueryKeys.salesHistoryShifts,
+  expense: [
+    businessQueryKeys.expenses,
+    businessQueryKeys.analytics,
     businessQueryKeys.shifts,
-    businessQueryKeys.salesReport,
+    businessQueryKeys.shiftSummary,
     businessQueryKeys.shiftReport,
   ],
   shift: [
@@ -67,6 +72,8 @@ const queryKeysByChange: Record<BusinessDataChange, readonly QueryKey[]> = {
     businessQueryKeys.salesHistoryShifts,
     businessQueryKeys.sales,
     businessQueryKeys.shiftReport,
+    businessQueryKeys.shiftSummary,
+    businessQueryKeys.analytics,
   ],
   product: [
     businessQueryKeys.products,
@@ -92,6 +99,8 @@ const queryKeysByChange: Record<BusinessDataChange, readonly QueryKey[]> = {
     businessQueryKeys.movements,
     businessQueryKeys.products,
     businessQueryKeys.catalog,
+    businessQueryKeys.analytics,
+    businessQueryKeys.shiftSummary,
   ],
   supplier: [
     businessQueryKeys.suppliers,
@@ -105,7 +114,10 @@ const queryKeysByChange: Record<BusinessDataChange, readonly QueryKey[]> = {
   ],
   reset: [
     businessQueryKeys.dashboard,
-    businessQueryKeys.returns,
+    businessQueryKeys.salesHistory,
+    businessQueryKeys.analytics,
+    businessQueryKeys.expenses,
+    businessQueryKeys.shiftSummary,
     businessQueryKeys.sales,
     businessQueryKeys.shifts,
     businessQueryKeys.salesReport,

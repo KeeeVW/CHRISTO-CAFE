@@ -6,6 +6,8 @@ import { RolesGuard } from './auth/roles.guard';
 import { SessionGuard } from './auth/session.guard';
 import { BusinessController } from './business/business.controller';
 import { BusinessService, runShiftBackup, SHIFT_BACKUP_RUNNER } from './business/business.service';
+import { AnalyticsService } from './business/analytics.service';
+import { ExpensesService } from './business/expenses.service';
 import { AppController } from './app.controller';
 import { PrismaModule } from './prisma/prisma.module';
 
@@ -33,6 +35,8 @@ import { PrismaModule } from './prisma/prisma.module';
   controllers: [AppController, BusinessController],
   providers: [
     BusinessService,
+    AnalyticsService,
+    ExpensesService,
     { provide: SHIFT_BACKUP_RUNNER, useValue: runShiftBackup },
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_GUARD, useClass: RolesGuard },

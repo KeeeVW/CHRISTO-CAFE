@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, RotateCcw, Save, X } from 'lucide-react';
 import { useAuth } from '../auth/auth-context';
-import { Badge, Button, Card, EmptyState, ErrorMessage, Field, Input, PageTitle, Select } from '../components/ui';
+import { Badge, Button, Card, ConfirmDialog, DataTable, EmptyState, ErrorMessage, Field, Input, PageTitle, SearchInput, Select } from '../components/ui';
 import { api, ApiError } from '../lib/api';
 import { businessQueryKeys, refreshBusinessData } from '../lib/business-query-cache';
 import { dateTime, money } from '../lib/format';
@@ -40,7 +40,6 @@ type Product = {
   options: ProductOption[];
   recipe: ProductRecipeLine[];
 };
-type Supplier = { id: string; name: string; phone: string | null; active: boolean };
 
 function errorText(error: unknown): string {
   return error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'The request failed.';
@@ -63,6 +62,10 @@ export function ProductsPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive' | 'no-price' | 'no-cost'>('all');
+  const [confirmToggle, setConfirmToggle] = useState<Product | null>(null);
 
   const clearEditor = () => {
     setSelected(null);
@@ -175,36 +178,73 @@ export function ProductsPage() {
     }
   };
 
-  const items = products.data ?? [];
+  const allItems = products.data ?? [];
+  const term = search.trim().toLocaleLowerCase();
+  const items = allItems.filter((product) => {
+    if (categoryFilter === '__none' ? product.categoryId : categoryFilter && product.categoryId !== categoryFilter) return false;
+    if (statusFilter === 'active' && !product.active) return false;
+    if (statusFilter === 'inactive' && product.active) return false;
+    if (statusFilter === 'no-price' && product.basePriceMinor !== null) return false;
+    if (statusFilter === 'no-cost' && costStatus(product) !== 'none') return false;
+    return !term || product.name.toLocaleLowerCase().includes(term)
+      || (product.sku ?? '').toLocaleLowerCase().includes(term)
+      || product.id.toLowerCase().startsWith(term);
+  });
   return (
     <div>
       <PageTitle eyebrow="Menu administration" title="Products" description="Manage menu prices, options, categories and ingredient recipes." />
       {success && <div role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{success}</div>}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(340px,0.8fr)]">
         <Card className="p-5">
-          <h2 className="font-semibold text-cafe-ink">Menu products</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold text-cafe-ink">Menu products</h2>
+            <span className="text-xs text-cafe-muted">{items.length} of {allItems.length}</span>
+          </div>
+          <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]">
+            <SearchInput value={search} onChange={setSearch} placeholder="Search by name, SKU or ID" />
+            <Select aria-label="Category filter" value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}>
+              <option value="">All categories</option>
+              {(categories.data ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+              <option value="__none">Uncategorized</option>
+            </Select>
+            <Select aria-label="Status filter" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}>
+              <option value="all">Any status</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+              <option value="no-price">Missing price</option>
+              <option value="no-cost">No cost data</option>
+            </Select>
+          </div>
           {products.isError && <div className="mt-4"><ErrorBox message={errorText(products.error)} /></div>}
           {products.isLoading ? <p className="mt-4 text-sm text-cafe-muted">Loading products…</p> : items.length ? (
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[600px] text-left text-sm">
-                <thead className="text-xs uppercase text-cafe-muted"><tr><th className="py-2">Product</th><th>Category</th><th>Price</th><th>Status</th><th /></tr></thead>
-                <tbody className="divide-y divide-cafe-sand/70">
-                  {items.map((product) => (
-                    <tr key={product.id}>
-                      <td className="py-3 font-medium">{product.name}<span className="block text-xs text-cafe-muted">{product.options.length} options · {product.directInventoryItem ? `direct stock: ${product.directInventoryItem.name}` : `${product.recipe.length} recipe items`}</span></td>
-                      <td>{product.category?.name ?? '—'}</td>
-                      <td>{product.basePriceMinor === null ? 'Price not set' : money(product.basePriceMinor)}</td>
-                      <td><Badge tone={product.active ? 'success' : 'neutral'}>{product.active ? 'Active' : 'Inactive'}</Badge></td>
-                      <td className="space-x-1 text-right">
-                        <Button size="sm" variant="secondary" onClick={() => editProduct(product)}>Edit</Button>
-                        <Button size="sm" variant="ghost" onClick={() => void toggleProduct(product)}>{product.active ? 'Deactivate' : 'Activate'}</Button>
-                      </td>
-                    </tr>
-                  ))}
+            <div className="mt-4 overflow-hidden rounded-xl border border-cafe-sand/70">
+              <DataTable minWidth={720}>
+                <thead><tr><th>Product</th><th>Category</th><th className="text-end">Price</th><th>Cost data</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
+                <tbody>
+                  {items.map((product) => {
+                    const cost = costStatus(product);
+                    return (
+                      <tr key={product.id} className={selected?.id === product.id ? 'is-selected' : ''}>
+                        <td><bdi className="font-medium">{product.name}</bdi><span className="block text-[11px] text-cafe-muted">{product.sku ? `${product.sku} · ` : ''}{product.options.length} options</span></td>
+                        <td>{product.category?.name ?? <span className="text-cafe-muted">Uncategorized</span>}</td>
+                        <td className="whitespace-nowrap text-end">{product.basePriceMinor === null ? <Badge tone="warning">Price not set</Badge> : money(product.basePriceMinor)}</td>
+                        <td>{cost === 'recipe'
+                          ? <span className="text-xs">Recipe · {product.recipe.length} item(s)</span>
+                          : cost === 'direct'
+                            ? <span className="text-xs">Stock: {product.directInventoryItem?.name}</span>
+                            : <Badge tone="warning">No cost data</Badge>}</td>
+                        <td><Badge tone={product.active ? 'success' : 'neutral'}>{product.active ? 'Active' : 'Inactive'}</Badge></td>
+                        <td className="whitespace-nowrap text-end">
+                          <Button size="sm" variant="secondary" onClick={() => editProduct(product)}>Edit</Button>
+                          <Button size="sm" variant="ghost" onClick={() => setConfirmToggle(product)}>{product.active ? 'Deactivate' : 'Activate'}</Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
-              </table>
+              </DataTable>
             </div>
-          ) : <div className="mt-4"><EmptyState title="No products yet" detail="Add the cafe's menu products using the form." /></div>}
+          ) : <div className="mt-4"><EmptyState title={allItems.length ? 'No products match these filters' : 'No products yet'} detail={allItems.length ? 'Clear the search or choose another category.' : "Add the cafe's menu products using the form."} /></div>}
           <form onSubmit={saveCategory} className="mt-6 flex max-w-lg items-end gap-3 border-t border-cafe-sand pt-5">
             <Field label="New category"><Input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} maxLength={100} required placeholder="e.g. Hot drinks" /></Field>
             <Button type="submit" variant="secondary"><Plus size={16} /> Category</Button>
@@ -265,273 +305,31 @@ export function ProductsPage() {
                 })}
               </div>
             </div>
+            <p className="text-[11px] text-cafe-muted">Gross profit is only calculated for products with a recipe or a direct stock item whose stock has a unit price. Products without cost data are flagged in reports and never counted as profit.</p>
             <Button type="submit" disabled={busy || products.isLoading || inventory.isLoading}><Save size={16} />{busy ? 'Saving…' : selected ? 'Save changes' : 'Create product'}</Button>
           </form>
         </Card>
       </div>
+      {confirmToggle && (
+        <ConfirmDialog
+          title={confirmToggle.active ? `Deactivate ${confirmToggle.name}?` : `Activate ${confirmToggle.name}?`}
+          message={confirmToggle.active
+            ? 'The product disappears from the Point of Sale. Past sales and reports keep it.'
+            : 'The product appears on the Point of Sale again.'}
+          confirmLabel={confirmToggle.active ? 'Deactivate' : 'Activate'}
+          cancelLabel="Cancel"
+          danger={confirmToggle.active}
+          onConfirm={() => { const product = confirmToggle; setConfirmToggle(null); void toggleProduct(product); }}
+          onCancel={() => setConfirmToggle(null)}
+        />
+      )}
     </div>
   );
 }
 
-export function InventoryPage() {
-  const client = useQueryClient();
-  const inventory = useQuery({ queryKey: businessQueryKeys.inventory, queryFn: () => api<InventoryItem[]>('/admin/inventory') });
-  const suppliers = useQuery({ queryKey: businessQueryKeys.suppliers, queryFn: () => api<Supplier[]>('/admin/suppliers') });
-  const purchases = useQuery({ queryKey: businessQueryKeys.purchases, queryFn: () => api<Array<{ id: string; reference: string | null; receivedAt: string; supplier: { name: string }; lines: Array<{ quantity: string; unitNameSnapshot: string; unitCostMinor: string; inventoryItem: { name: string; unit: string } }> }>>('/admin/purchases') });
-  const [error, setError] = useState('');
-  const [conversions, setConversions] = useState<Array<{ name: string; factorToBase: string }>>([]);
-  const [adjustmentItemId, setAdjustmentItemId] = useState('');
-  const [purchaseLines, setPurchaseLines] = useState([{ itemId: '', unitId: '', quantity: '', unitCost: '' }]);
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: FormEvent<HTMLFormElement>, path: string, body: unknown, change: 'inventory' | 'purchase' | 'supplier'): Promise<boolean> => {
-    event.preventDefault();
-    const formElement = event.currentTarget;
-    setError('');
-    setBusy(true);
-    try {
-      await api(path, { method: 'POST', body: JSON.stringify(body) });
-      await refreshBusinessData(client, change);
-      formElement.reset();
-      return true;
-    } catch (submitError) {
-      setError(errorText(submitError));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-  const addItem = (event: FormEvent<HTMLFormElement>) => {
-    const form = new FormData(event.currentTarget);
-    void submit(event, '/admin/inventory', {
-      name: form.get('name'),
-      sku: form.get('sku') || null,
-      unit: form.get('unit'),
-      reorderThreshold: form.get('threshold'),
-      conversions,
-    }, 'inventory');
-    setConversions([]);
-  };
-  const addSupplier = (event: FormEvent<HTMLFormElement>) => {
-    const form = new FormData(event.currentTarget);
-    void submit(event, '/admin/suppliers', {
-      name: form.get('name'),
-      phone: form.get('phone') || null,
-    }, 'supplier');
-  };
-  const adjustStock = (event: FormEvent<HTMLFormElement>) => {
-    const form = new FormData(event.currentTarget);
-    void submit(event, '/admin/inventory/adjust', {
-      inventoryItemId: form.get('itemId'),
-      unitId: form.get('unitId') || undefined,
-      quantityDelta: form.get('quantityDelta'),
-      reason: form.get('reason'),
-    }, 'inventory');
-  };
-  const receivePurchase = async (event: FormEvent<HTMLFormElement>) => {
-    const form = new FormData(event.currentTarget);
-    const validLines = purchaseLines.filter((line) => line.itemId && line.quantity && line.unitCost);
-    if (validLines.length !== purchaseLines.length || validLines.length === 0) {
-      setError('Complete every purchase line or remove the empty line.');
-      return;
-    }
-    const saved = await submit(event, '/admin/purchases', {
-      supplierId: form.get('supplierId'),
-      reference: form.get('reference') || null,
-      receivedAt: new Date().toISOString(),
-      lines: validLines.map((line) => ({
-        inventoryItemId: line.itemId,
-        unitId: line.unitId || undefined,
-        quantity: line.quantity,
-        unitCostMinor: Math.round(Number(line.unitCost) * 100),
-      })),
-    }, 'purchase');
-    if (saved) setPurchaseLines([{ itemId: '', unitId: '', quantity: '', unitCost: '' }]);
-  };
-  const movements = useQuery({
-    queryKey: businessQueryKeys.movements,
-    queryFn: () => api<Array<{ id: string; occurredAt: string; source: string; quantityDelta: string; reason: string | null; inventoryItem: { name: string; unit: string }; user: { displayName: string } }>>('/admin/inventory/movements'),
-  });
-  const items = inventory.data ?? [];
-  const activeSuppliers = (suppliers.data ?? []).filter((supplier) => supplier.active);
-  const adjustmentItem = items.find((item) => item.id === adjustmentItemId);
-
-  return (
-    <div>
-      <PageTitle eyebrow="Stock control" title="Inventory" description="Track on-hand quantities, stock movements, purchase costs and reorder thresholds." />
-      <ErrorBox message={error || (inventory.isError ? errorText(inventory.error) : '')} />
-      <Card className="mt-4 overflow-x-auto p-5">
-        <h2 className="font-semibold">On-hand inventory</h2>
-        {inventory.isLoading ? <p className="mt-4 text-sm text-cafe-muted">Loading inventory…</p> : items.length ? (
-          <table className="mt-4 w-full min-w-[680px] text-left text-sm">
-            <thead className="text-xs uppercase text-cafe-muted"><tr><th className="py-2">Item</th><th>On hand</th><th>Reorder at</th><th>Avg. cost / base unit</th><th>Status</th></tr></thead>
-            <tbody className="divide-y divide-cafe-sand/70">{items.map((item) => {
-              const low = Number(item.quantityOnHand) <= Number(item.reorderThreshold);
-              return <tr key={item.id}><td className="py-3 font-medium">{item.name}<span className="block text-xs text-cafe-muted">{item.sku ?? 'No SKU'} · base: {item.unit}</span></td>
-                <td>{item.quantityOnHand} {item.unit}</td><td>{item.reorderThreshold} {item.unit}</td>
-                <td>{item.averageUnitCostMinor === null ? <Badge tone="warning">No cost yet</Badge> : money(Math.round(Number(item.averageUnitCostMinor)))} </td>
-                <td><Badge tone={low ? 'warning' : 'success'}>{low ? 'Reorder' : 'In stock'}</Badge></td></tr>;
-            })}</tbody>
-          </table>
-        ) : <div className="mt-4"><EmptyState title="No stock items" detail="Add ingredients or directly stocked products below." /></div>}
-      </Card>
-
-      <div className="mt-5 grid gap-5 xl:grid-cols-2">
-        <Card className="p-5">
-          <h2 className="mb-4 font-semibold">Add stock item</h2>
-          <form className="space-y-3" onSubmit={addItem}>
-            <div className="grid gap-3 sm:grid-cols-2"><Field label="Item name"><Input name="name" required maxLength={160} /></Field><Field label="SKU"><Input name="sku" maxLength={64} /></Field></div>
-            <div className="grid gap-3 sm:grid-cols-2"><Field label="Base unit"><Input name="unit" required maxLength={32} placeholder="g, ml, piece" /></Field><Field label="Low-stock threshold (base units)"><Input name="threshold" type="number" min="0" step="0.001" required defaultValue="0" /></Field></div>
-            <div>
-              <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold">Unit conversions (factor to base)</span><Button type="button" size="sm" variant="secondary" onClick={() => setConversions((current) => [...current, { name: '', factorToBase: '' }])}><Plus size={14} /> Add unit</Button></div>
-              {conversions.map((conversion, index) => <div className="mb-2 grid grid-cols-[1fr_1fr_auto] gap-2" key={index}>
-                <Input placeholder="kg" aria-label="Unit name" value={conversion.name} onChange={(event) => setConversions((current) => current.map((value, i) => i === index ? { ...value, name: event.target.value } : value))} />
-                <Input placeholder="1000" aria-label="Factor to base" type="number" min="0.000001" step="0.000001" value={conversion.factorToBase} onChange={(event) => setConversions((current) => current.map((value, i) => i === index ? { ...value, factorToBase: event.target.value } : value))} />
-                <Button type="button" size="sm" variant="ghost" onClick={() => setConversions((current) => current.filter((_, i) => i !== index))}><X size={15} /></Button>
-              </div>)}
-            </div>
-            <Button type="submit" disabled={busy}>Create stock item</Button>
-          </form>
-        </Card>
-
-        <Card className="p-5">
-          <h2 className="mb-4 font-semibold">Stock adjustment</h2>
-          <form className="space-y-3" onSubmit={adjustStock}>
-            <Field label="Item"><Select name="itemId" required value={adjustmentItemId} onChange={(event) => setAdjustmentItemId(event.target.value)}><option value="">Select item</option>{items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
-            <Field label="Unit"><Select name="unitId"><option value="">Choose item base unit ({adjustmentItem?.unit ?? 'unit'})</option>{adjustmentItem?.units.filter((unit) => unit.name !== adjustmentItem.unit).map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</Select></Field>
-            <div className="grid gap-3 sm:grid-cols-2"><Field label="Quantity change (+/-)"><Input name="quantityDelta" type="number" step="0.001" required placeholder="-2 or 5" /></Field><Field label="Reason"><Input name="reason" required maxLength={500} placeholder="Count correction" /></Field></div>
-            <Button type="submit" variant="secondary" disabled={busy}>Record adjustment</Button>
-          </form>
-        </Card>
-
-        <Card className="p-5">
-          <h2 className="mb-4 font-semibold">Add supplier</h2>
-          <form className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]" onSubmit={addSupplier}>
-            <Field label="Supplier name"><Input name="name" required maxLength={160} /></Field>
-            <Field label="Phone (optional)"><Input name="phone" maxLength={40} /></Field>
-            <Button className="self-end" type="submit" variant="secondary" disabled={busy}>Add supplier</Button>
-          </form>
-          <div className="mt-4 flex flex-wrap gap-2">{(suppliers.data ?? []).map((supplier) => <Badge key={supplier.id} tone={supplier.active ? 'neutral' : 'warning'}>{supplier.name}{supplier.active ? '' : ' (inactive)'}</Badge>)}</div>
-        </Card>
-
-        <Card className="p-5">
-          <h2 className="mb-4 font-semibold">Receive purchase</h2>
-          <form className="space-y-3" onSubmit={receivePurchase}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Supplier"><Select name="supplierId" required><option value="">Select supplier</option>{activeSuppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</Select></Field>
-              <Field label="Reference"><Input name="reference" maxLength={100} placeholder="Invoice / receipt reference" /></Field>
-            </div>
-            <div className="space-y-3">
-              {purchaseLines.map((line, index) => {
-                const item = items.find((candidate) => candidate.id === line.itemId);
-                return <div className="rounded-xl border border-cafe-sand p-3" key={index}>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Stock item"><Select required value={line.itemId} onChange={(event) => setPurchaseLines((current) => current.map((entry, i) => i === index ? { ...entry, itemId: event.target.value, unitId: '' } : entry))}><option value="">Select item</option>{items.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</Select></Field>
-                    <Field label="Unit"><Select value={line.unitId} onChange={(event) => setPurchaseLines((current) => current.map((entry, i) => i === index ? { ...entry, unitId: event.target.value } : entry))}><option value="">Base unit ({item?.unit ?? 'unit'})</option>{item?.units.filter((unit) => unit.name !== item.unit).map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}</Select></Field>
-                    <Field label="Quantity received"><Input type="number" min="0.001" step="0.001" required value={line.quantity} onChange={(event) => setPurchaseLines((current) => current.map((entry, i) => i === index ? { ...entry, quantity: event.target.value } : entry))} /></Field>
-                    <Field label="Cost per selected unit (EGP)"><Input type="number" min="0" step="0.01" required value={line.unitCost} onChange={(event) => setPurchaseLines((current) => current.map((entry, i) => i === index ? { ...entry, unitCost: event.target.value } : entry))} /></Field>
-                  </div>
-                  {purchaseLines.length > 1 && <Button className="mt-2" type="button" size="sm" variant="ghost" onClick={() => setPurchaseLines((current) => current.filter((_, i) => i !== index))}><X size={14} /> Remove line</Button>}
-                </div>;
-              })}
-            </div>
-            <Button type="button" size="sm" variant="secondary" onClick={() => setPurchaseLines((current) => [...current, { itemId: '', unitId: '', quantity: '', unitCost: '' }])}><Plus size={14} /> Add purchase line</Button>
-            <p className="text-xs text-cafe-muted">This receipt updates stock and weighted-average cost. Purchases are recorded for inventory costing, not accounts payable.</p>
-            <Button type="submit" disabled={busy || activeSuppliers.length === 0 || items.length === 0}>Receive stock</Button>
-          </form>
-        </Card>
-      </div>
-
-      <div className="mt-5 grid gap-5 xl:grid-cols-2">
-        <Card className="overflow-x-auto p-5">
-          <h2 className="font-semibold">Recent movements</h2>
-          {movements.isError ? <div className="mt-3"><ErrorBox message={errorText(movements.error)} /></div> : movements.isLoading ? <p className="mt-3 text-sm text-cafe-muted">Loading movements…</p> : movements.data?.length ? (
-            <table className="mt-3 w-full min-w-[600px] text-left text-sm">
-              <thead className="text-xs uppercase text-cafe-muted"><tr><th className="py-2">Date</th><th>Item</th><th>Change</th><th>Reason / type</th><th>By</th></tr></thead>
-              <tbody className="divide-y divide-cafe-sand/70">{movements.data.slice(0, 30).map((movement) => <tr key={movement.id}><td className="py-2 whitespace-nowrap">{dateTime(movement.occurredAt)}</td><td>{movement.inventoryItem.name}</td><td>{movement.quantityDelta} {movement.inventoryItem.unit}</td><td>{movement.reason ?? movement.source}</td><td>{movement.user.displayName}</td></tr>)}</tbody>
-            </table>
-          ) : <p className="mt-3 text-sm text-cafe-muted">No movements recorded yet.</p>}
-        </Card>
-        <Card className="overflow-x-auto p-5">
-          <h2 className="font-semibold">Purchase history</h2>
-          {purchases.isError ? <div className="mt-3"><ErrorBox message={errorText(purchases.error)} /></div> : purchases.isLoading ? <p className="mt-3 text-sm text-cafe-muted">Loading purchases…</p> : purchases.data?.length ? (
-            <table className="mt-3 w-full min-w-[540px] text-left text-sm">
-              <thead className="text-xs uppercase text-cafe-muted"><tr><th className="py-2">Received</th><th>Supplier</th><th>Reference</th><th>Items</th></tr></thead>
-              <tbody className="divide-y divide-cafe-sand/70">{purchases.data.map((purchase) => <tr key={purchase.id}><td className="py-2 whitespace-nowrap">{dateTime(purchase.receivedAt)}</td><td>{purchase.supplier.name}</td><td>{purchase.reference ?? '—'}</td><td>{purchase.lines.map((line) => `${line.inventoryItem.name}: ${line.quantity} ${line.unitNameSnapshot}`).join(', ')}</td></tr>)}</tbody>
-            </table>
-          ) : <p className="mt-3 text-sm text-cafe-muted">No purchases recorded yet.</p>}
-        </Card>
-      </div>
-    </div>
-  );
-}
-
-export function SuppliersPage() {
-  const client = useQueryClient();
-  const suppliers = useQuery({
-    queryKey: businessQueryKeys.suppliers,
-    queryFn: () => api<Array<Supplier & { email: string | null; notes: string | null; createdAt: string; _count: { purchases: number } }>>('/admin/suppliers'),
-  });
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const addSupplier = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    setError('');
-    setBusy(true);
-    try {
-      await api('/admin/suppliers', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: form.get('name'),
-          phone: form.get('phone') || null,
-          email: form.get('email') || null,
-          notes: form.get('notes') || null,
-        }),
-      });
-      formElement.reset();
-      await refreshBusinessData(client, 'supplier');
-    } catch (submitError) {
-      setError(errorText(submitError));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div>
-      <PageTitle eyebrow="Purchasing" title="Suppliers" description="Keep supplier contact details and purchase history for stock receipts." />
-      <ErrorBox message={error || (suppliers.isError ? errorText(suppliers.error) : '')} />
-      <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <Card className="overflow-x-auto p-5">
-          <h2 className="font-semibold">Supplier records</h2>
-          {suppliers.isLoading ? <p className="mt-4 text-sm text-cafe-muted">Loading suppliers…</p> : suppliers.data?.length ? (
-            <table className="mt-4 w-full min-w-[600px] text-left text-sm">
-              <thead className="text-xs uppercase text-cafe-muted"><tr><th className="py-2">Supplier</th><th>Contact</th><th>Purchases</th><th>Status</th></tr></thead>
-              <tbody className="divide-y divide-cafe-sand/70">{suppliers.data.map((supplier) => <tr key={supplier.id}>
-                <td className="py-3 font-medium">{supplier.name}<span className="block text-xs text-cafe-muted">{supplier.notes ?? ''}</span></td>
-                <td>{supplier.phone ?? supplier.email ?? '—'}{supplier.phone && supplier.email && <span className="block text-xs text-cafe-muted">{supplier.email}</span>}</td>
-                <td>{supplier._count.purchases}</td>
-                <td><Badge tone={supplier.active ? 'success' : 'neutral'}>{supplier.active ? 'Active' : 'Inactive'}</Badge></td>
-              </tr>)}</tbody>
-            </table>
-          ) : <div className="mt-4"><EmptyState title="No suppliers yet" detail="Add supplier records before receiving purchases." /></div>}
-        </Card>
-        <Card className="p-5">
-          <h2 className="mb-4 font-semibold">Add supplier</h2>
-          <form className="space-y-3" onSubmit={addSupplier}>
-            <Field label="Supplier name"><Input name="name" required maxLength={160} /></Field>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Phone"><Input name="phone" maxLength={40} /></Field>
-              <Field label="Email"><Input name="email" type="email" maxLength={254} /></Field>
-            </div>
-            <Field label="Notes"><Input name="notes" maxLength={500} /></Field>
-            <Button type="submit" disabled={busy}>Add supplier</Button>
-          </form>
-        </Card>
-      </div>
-    </div>
-  );
+function costStatus(product: Product): 'recipe' | 'direct' | 'none' {
+  if (product.directInventoryItem) return 'direct';
+  return product.recipe.length ? 'recipe' : 'none';
 }
 
 type AdminUser = { id: string; username: string; displayName: string; role: 'ADMIN' | 'CASHIER'; active: boolean; createdAt: string };
@@ -657,7 +455,7 @@ export function UsersPage() {
 
       <Card className="mt-5 border-red-300 p-5">
         <h2 className="font-semibold text-red-900">Destructive maintenance</h2>
-        <p className="mt-2 text-sm text-red-800">Reset Business Data permanently removes sales, receipts, returns, purchases, shifts, and stock movements. Existing audit history and offline synchronization tombstones are retained so the reset remains traceable and invalidated events cannot be re-imported. Users, passwords, roles, product catalog, suppliers, inventory configuration, and application settings remain.</p>
+        <p className="mt-2 text-sm text-red-800">Reset Business Data permanently removes sales, receipts, historical return records, expenses, purchases, shifts, and stock movements. Existing audit history and offline synchronization tombstones are retained so the reset remains traceable and invalidated events cannot be re-imported. Users, passwords, roles, product catalog, suppliers, inventory configuration, and application settings remain.</p>
         <p className="mt-2 text-xs text-red-800">The backup checkbox is an acknowledgement only; the application does not verify a backup. Create and verify a PostgreSQL backup outside the application. Pending offline records are not automatically deleted: review/export them separately before reset, then treat them as invalidated if they were test data.</p>
         <form className="mt-4 grid max-w-2xl gap-3" onSubmit={(event) => void resetBusinessData(event)}>
           <Field label="Current administrator password"><Input type="password" value={resetState.password} onChange={(e) => setResetState({ ...resetState, password: e.target.value })} required /></Field>

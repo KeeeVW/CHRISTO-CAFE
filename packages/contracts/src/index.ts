@@ -60,6 +60,8 @@ export const shiftCloseSyncEventSchema = z.object({
   }),
 });
 
+// Legacy (V1): returns are no longer recorded. The schema stays so that records
+// still queued on a device can be answered with a clear conflict instead of an error.
 export const returnSyncEventSchema = z.object({
   eventId: uuid,
   actorId: uuid,
@@ -135,11 +137,17 @@ export const createSupplierSchema = z.object({
   phone: z.string().trim().max(40).nullable().optional(),
   email: z.string().trim().email().max(254).nullable().optional(),
   notes: z.string().trim().max(500).nullable().optional(),
+  suppliedItems: z.string().trim().max(500).nullable().optional(),
 });
+
+export const updateSupplierSchema = createSupplierSchema.partial().extend({
+  active: z.boolean().optional(),
+}).refine((value) => Object.keys(value).length > 0, 'Provide at least one supplier field to update');
 
 export const purchaseReceiptSchema = z.object({
   supplierId: uuid,
   reference: z.string().trim().max(100).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
   receivedAt: z.string().datetime(),
   lines: z.array(z.object({
     inventoryItemId: uuid,
@@ -211,7 +219,120 @@ export const inventoryMovementsQuerySchema = z.object({
   itemId: uuid.optional(),
 });
 
+// ---------------------------------------------------------------- V2: inventory
+
+export const INVENTORY_UNITS = ['kg', 'g', 'L', 'ml', 'piece', 'pack', 'box', 'bottle', 'can', 'bag', 'carton', 'dozen'] as const;
+
+/** Simple stock item: name, category, opening quantity, unit and unit price. */
+export const simpleInventoryItemSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  category: z.string().trim().max(80).nullable().optional(),
+  unit: z.string().trim().min(1).max(32),
+  quantity: quantity.default('0'),
+  unitCostMinor: moneyMinor.nullable().optional(),
+  reorderThreshold: quantity.default('0'),
+  notes: z.string().trim().max(500).nullable().optional(),
+});
+
+export const updateInventoryItemSchema = z.object({
+  name: z.string().trim().min(1).max(160).optional(),
+  category: z.string().trim().max(80).nullable().optional(),
+  reorderThreshold: quantity.optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+  active: z.boolean().optional(),
+}).refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update');
+
+/**
+ * STOCK_IN adds stock (optionally with a unit price, which updates the average cost),
+ * STOCK_OUT removes stock (waste, own use), ADJUSTMENT sets the counted quantity.
+ */
+export const stockMovementSchema = z.object({
+  inventoryItemId: uuid,
+  type: z.enum(['STOCK_IN', 'STOCK_OUT', 'ADJUSTMENT']),
+  unitId: uuid.optional(),
+  quantity,
+  unitCostMinor: moneyMinor.nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+});
+
+export const inventoryHistoryQuerySchema = z.object({
+  itemId: uuid.optional(),
+  type: z.enum(['PURCHASE', 'SALE', 'ADJUSTMENT', 'STOCK_IN', 'STOCK_OUT']).optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const purchasesQuerySchema = z.object({
+  supplierId: uuid.optional(),
+  search: z.string().trim().max(160).optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+});
+
+// ---------------------------------------------------------------- V2: expenses
+
+export const createExpenseSchema = z.object({
+  amountMinor: moneyMinor.refine((amount) => amount > 0, 'The amount must be greater than zero'),
+  description: z.string().trim().min(1, 'Write what the expense was for').max(500),
+  categoryId: uuid.nullable().optional(),
+  paymentMethod: paymentMethodSchema.nullable().optional(),
+  occurredAt: z.string().datetime().optional(),
+  shiftId: uuid.nullable().optional(),
+});
+
+export const updateExpenseSchema = createExpenseSchema.partial()
+  .refine((value) => Object.keys(value).length > 0, 'Provide at least one expense field to update');
+
+export const deleteExpenseSchema = z.object({
+  reason: z.string().trim().min(1, 'Give a reason for deleting this expense').max(500),
+});
+
+export const expensesQuerySchema = z.object({
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  categoryId: uuid.optional(),
+  shiftId: uuid.optional(),
+  search: z.string().trim().max(160).optional(),
+  includeDeleted: z.enum(['true', 'false']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const expenseCategorySchema = z.object({
+  name: z.string().trim().min(1).max(80),
+});
+
+export const updateExpenseCategorySchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  active: z.boolean().optional(),
+}).refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update');
+
+// ---------------------------------------------------------------- V2: analytics
+
+export const analyticsQuerySchema = z.object({
+  from: z.string().datetime(),
+  to: z.string().datetime(),
+  compareFrom: z.string().datetime().optional(),
+  compareTo: z.string().datetime().optional(),
+  productId: uuid.optional(),
+  categoryId: z.union([uuid, z.literal('none')]).optional(),
+  shiftId: uuid.optional(),
+  cashierId: uuid.optional(),
+  paymentMethod: z.enum(['CASH', 'INSTAPAY', 'UNSPECIFIED']).optional(),
+}).refine((value) => new Date(value.from) < new Date(value.to), {
+  message: 'The start must be before the end',
+  path: ['to'],
+}).refine((value) => !value.compareFrom === !value.compareTo
+  && (!value.compareFrom || new Date(value.compareFrom) < new Date(value.compareTo!)), {
+  message: 'Give both comparison dates, with the start before the end',
+  path: ['compareTo'],
+});
+
 export type SyncEvent = z.infer<typeof syncEventSchema>;
+export type AnalyticsQuery = z.infer<typeof analyticsQuerySchema>;
+export type ExpensesQuery = z.infer<typeof expensesQuerySchema>;
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
 export type SyncRequest = z.infer<typeof syncRequestSchema>;
 export type CreateProduct = z.infer<typeof createProductSchema>;

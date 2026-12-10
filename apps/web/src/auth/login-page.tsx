@@ -44,25 +44,29 @@ export function LoginPage() {
           </div>
           <p className="mb-2 text-xs font-bold uppercase tracking-[0.2em] text-cafe-copper">Welcome back</p>
           <h1 className="font-display text-3xl font-semibold text-cafe-ink">Sign in to your workspace</h1>
+          <p lang="ar" dir="rtl" className="mt-1 text-right text-lg font-semibold text-cafe-leaf">سجّل دخولك بحسابك</p>
           <p className="mt-3 text-sm leading-6 text-cafe-muted">
             Use your cashier or administrator account. No internet connection is needed.
           </p>
           <form className="mt-8 space-y-5" onSubmit={form.handleSubmit(submit)}>
-            <Field label="Username" error={form.formState.errors.username?.message}>
+            <Field label="Username · اسم المستخدم" error={form.formState.errors.username?.message}>
               <Input autoComplete="username" autoFocus {...form.register('username')} />
             </Field>
-            <Field label="Password" error={form.formState.errors.password?.message}>
+            <Field label="Password · كلمة السر" error={form.formState.errors.password?.message}>
               <Input type="password" autoComplete="current-password" {...form.register('password')} />
             </Field>
             {error && <ErrorMessage>{error}</ErrorMessage>}
             {!serverReachable && (
               <div role="status" className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-900">
                 <WifiOff size={16} className="mt-0.5 shrink-0" />
-                The CHRISTO CAFE server on this computer is not responding. Accounts that signed in here before can still sign in and record work, which is saved and synchronized when the server is back.
+                <span>
+                  The CHRISTO CAFE server on this computer is not responding. Accounts that signed in here before can still sign in and record work, which is saved and synchronized when the server is back.
+                  <span lang="ar" dir="rtl" className="mt-1 block text-right">السيرفر مش بيرد. الحسابات اللي دخلت على الجهاز ده قبل كده تقدر تدخل وتشتغل، والبيانات هتتبعت لما السيرفر يرجع.</span>
+                </span>
               </div>
             )}
             <Button type="submit" disabled={busy} className="w-full">
-              {busy ? 'Signing in…' : 'Sign in'}
+              {busy ? 'Signing in… · جاري الدخول' : 'Sign in · دخول'}
               {!busy && <ArrowRight size={16} />}
             </Button>
           </form>

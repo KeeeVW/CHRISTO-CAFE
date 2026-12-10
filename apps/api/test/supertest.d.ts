@@ -19,6 +19,7 @@ declare module 'supertest' {
     get(url: string): Test;
     post(url: string): Test;
     patch(url: string): Test;
+    delete(url: string): Test;
   }
 
   export type { Response, Test };

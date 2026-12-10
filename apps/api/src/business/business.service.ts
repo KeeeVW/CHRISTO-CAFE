@@ -18,13 +18,17 @@ import {
   createSupplierSchema,
   createUserSchema,
   inventoryAdjustmentSchema,
+  inventoryHistoryQuerySchema,
   purchaseReceiptSchema,
-  adminReturnsQuerySchema,
+  purchasesQuerySchema,
   resetBusinessDataSchema,
+  simpleInventoryItemSchema,
+  stockMovementSchema,
   syncEventSchema,
+  updateInventoryItemSchema,
+  updateSupplierSchema,
   updateUserSchema,
   type SyncEvent,
-  type AdminReturnsQuery,
 } from '@christo-cafe/contracts';
 import {
   cairoBusinessDayBounds,
@@ -32,6 +36,7 @@ import {
   cairoDate,
   cairoMonthBounds,
 } from '@christo-cafe/contracts';
+import { minor } from './finance';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -222,8 +227,6 @@ export class BusinessService {
       return {
         salesCount: 0,
         salesTotalMinor: 0,
-        returnsCount: 0,
-        returnTotalMinor: 0,
         ...(user.role === 'ADMIN' ? { grossProfitMinor: 0, salesWithMissingCost: 0 } : {}),
         topProducts: [],
       };
@@ -232,21 +235,11 @@ export class BusinessService {
       ...period,
       ...(user.role === 'ADMIN' ? {} : { userId: user.id }),
     };
-    const returnWhere: Prisma.ReturnRecordWhereInput = {
-      ...(typeof period.shiftId === 'string' ? { shiftId: period.shiftId } : {}),
-      ...(period.occurredAt ? { occurredAt: period.occurredAt } : {}),
-      ...(user.role === 'ADMIN' ? {} : { userId: user.id }),
-    };
-    const [sales, returns, products, missingCostCount] = await Promise.all([
+    const [sales, products, missingCostCount] = await Promise.all([
       this.prisma.sale.aggregate({
         where: salesWhere,
         _count: { _all: true },
         _sum: { totalMinor: true, costMinor: true },
-      }),
-      this.prisma.returnRecord.aggregate({
-        where: returnWhere,
-        _count: { _all: true },
-        _sum: { amountMinor: true },
       }),
       this.prisma.saleLine.groupBy({
         by: ['productId', 'productNameSnapshot'],
@@ -266,8 +259,6 @@ export class BusinessService {
     return {
       salesCount: sales._count._all,
       salesTotalMinor,
-      returnsCount: returns._count._all,
-      returnTotalMinor: returns._sum.amountMinor ?? 0,
       ...(user.role === 'ADMIN'
         ? {
             grossProfitMinor: missingCostCount === 0 ? salesTotalMinor - knownCostMinor : null,
@@ -294,18 +285,12 @@ export class BusinessService {
       },
     });
     const shiftIds = shifts.map((shift) => shift.id);
-    const [sales, returns, missingCostSales] = await Promise.all([
+    const [sales, missingCostSales] = await Promise.all([
       this.prisma.sale.groupBy({
         by: ['shiftId'],
         where: { shiftId: { in: shiftIds } },
         _count: { _all: true },
         _sum: { totalMinor: true, costMinor: true },
-      }),
-      this.prisma.returnRecord.groupBy({
-        by: ['shiftId'],
-        where: { shiftId: { in: shiftIds } },
-        _count: { _all: true },
-        _sum: { amountMinor: true },
       }),
       user.role === 'ADMIN'
         ? this.prisma.sale.groupBy({
@@ -316,11 +301,9 @@ export class BusinessService {
         : Promise.resolve([]),
     ]);
     const salesByShift = new Map(sales.map((record) => [record.shiftId, record]));
-    const returnsByShift = new Map(returns.map((record) => [record.shiftId, record]));
     const missingCostsByShift = new Map(missingCostSales.map((record) => [record.shiftId, record._count._all]));
     return shifts.map((shift) => {
       const shiftSales = salesByShift.get(shift.id);
-      const shiftReturns = returnsByShift.get(shift.id);
       const missingCostCount = missingCostsByShift.get(shift.id) ?? 0;
       const salesTotalMinor = shiftSales?._sum.totalMinor ?? 0;
       const knownCostMinor = shiftSales?._sum.costMinor != null
@@ -330,8 +313,6 @@ export class BusinessService {
         ...shift,
         salesCount: shiftSales?._count._all ?? 0,
         salesTotalMinor,
-        returnsCount: shiftReturns?._count._all ?? 0,
-        returnTotalMinor: shiftReturns?._sum.amountMinor ?? 0,
         ...(user.role === 'ADMIN'
           ? {
               grossProfitMinor: missingCostCount === 0 ? salesTotalMinor - knownCostMinor : null,
@@ -355,22 +336,19 @@ export class BusinessService {
       throw new ForbiddenException('You can only view your own shift report');
     }
 
-    const [sales, returns, missingCostCount, saleIds, returnIds] = await Promise.all([
+    const [sales, missingCostCount, saleIds, expenses] = await Promise.all([
       this.prisma.sale.aggregate({
         where: { shiftId },
         _count: { _all: true },
         _sum: { totalMinor: true, costMinor: true },
       }),
-      this.prisma.returnRecord.aggregate({
-        where: { shiftId },
-        _count: { _all: true },
-        _sum: { amountMinor: true },
-      }),
       user.role === 'ADMIN'
         ? this.prisma.sale.count({ where: { shiftId, costMinor: null } })
         : Promise.resolve(null),
       this.prisma.sale.findMany({ where: { shiftId }, select: { id: true } }),
-      this.prisma.returnRecord.findMany({ where: { shiftId }, select: { id: true } }),
+      user.role === 'ADMIN'
+        ? this.prisma.expense.aggregate({ where: { shiftId, deletedAt: null }, _count: { _all: true }, _sum: { amountMinor: true } })
+        : Promise.resolve(null),
     ]);
     const grossRevenueMinor = sales._sum.totalMinor ?? 0;
     const knownCostMinor = sales._sum.costMinor
@@ -389,9 +367,7 @@ export class BusinessService {
       salesCount: sales._count._all,
       saleIds: saleIds.map(({ id }) => id),
       grossRevenueMinor,
-      returnsCount: returns._count._all,
-      returnIds: returnIds.map(({ id }) => id),
-      returnsAmountMinor: returns._sum.amountMinor ?? 0,
+      ...(expenses ? { expensesCount: expenses._count._all, expensesMinor: expenses._sum.amountMinor ?? 0 } : {}),
       grossProfitMinor: user.role === 'ADMIN' && missingCostCount === 0
         ? grossRevenueMinor - knownCostMinor
         : null,
@@ -456,84 +432,6 @@ export class BusinessService {
     }));
   }
 
-  async getReturns(user: AuthenticatedUser, from?: string, to?: string, shiftId?: string) {
-    if (shiftId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(shiftId)) {
-      throw new BadRequestException('Invalid shift identifier');
-    }
-
-    if (shiftId) {
-      const shift = await this.prisma.shift.findUnique({
-        where: { id: shiftId },
-        select: { id: true, openedBy: true },
-      });
-      if (!shift) throw new NotFoundException('Shift was not found');
-      if (user.role !== 'ADMIN' && shift.openedBy !== user.id) {
-        throw new ForbiddenException('You can only view returns from your own shifts');
-      }
-    }
-    return this.prisma.returnRecord.findMany({
-      where: {
-        occurredAt: parseRange(from, to),
-        ...(shiftId ? { shiftId } : {}),
-        ...(user.role === 'ADMIN' ? {} : { userId: user.id }),
-      },
-      orderBy: { occurredAt: 'desc' },
-      ...(shiftId || from || to ? {} : { take: 500 }),
-      include: {
-        user: { select: { displayName: true, username: true } },
-        sale: { select: { id: true, occurredAt: true, totalMinor: true } },
-        product: { select: { name: true } },
-      },
-    });
-  }
-
-  async getAdminReturns(user: AuthenticatedUser, rawQuery: unknown) {
-    if (user.role !== 'ADMIN') throw new ForbiddenException('Administrator access is required');
-    const query = adminReturnsQuerySchema.parse(rawQuery) as AdminReturnsQuery;
-    const monthRange = query.month ? cairoMonthBounds(query.month) : null;
-    const parsedRange = parseRange(query.from, query.to);
-    const range: Prisma.DateTimeFilter = monthRange
-      ? { gte: monthRange.from, lt: monthRange.to }
-      : (query.from || query.to
-        ? {
-          ...(query.from ? { gte: cairoBusinessDayBounds(query.from).from } : {}),
-          ...(query.to ? { lt: cairoBusinessDayBounds(query.to).to } : {}),
-        }
-        : parsedRange) as Prisma.DateTimeFilter;
-    const where: Prisma.ReturnRecordWhereInput = {
-      ...(range.gte || range.lt ? { occurredAt: range } : {}),
-      ...(query.reason ? { reason: { contains: query.reason, mode: 'insensitive' } } : {}),
-      ...(query.amountMinor !== undefined ? { amountMinor: query.amountMinor } : {}),
-      ...(query.minAmountMinor !== undefined || query.maxAmountMinor !== undefined
-        ? { amountMinor: { gte: query.minAmountMinor, lte: query.maxAmountMinor } }
-        : {}),
-      ...(query.shiftId ? { shiftId: query.shiftId } : {}),
-      ...(query.userId ? { userId: query.userId } : {}),
-      ...(query.saleReference ? { saleId: query.saleReference } : {}),
-      ...(query.receiptNumber !== undefined ? { sale: { receiptNumber: query.receiptNumber } } : {}),
-      ...(query.productName ? { product: { name: { contains: query.productName, mode: 'insensitive' } } } : {}),
-    };
-    const [total, aggregate, records] = await Promise.all([
-      this.prisma.returnRecord.count({ where }),
-      this.prisma.returnRecord.aggregate({ where, _count: { _all: true }, _sum: { amountMinor: true } }),
-      this.prisma.returnRecord.findMany({
-        where, orderBy: { occurredAt: 'desc' }, skip: (query.page - 1) * query.pageSize, take: query.pageSize,
-        include: {
-          user: { select: { id: true, displayName: true, username: true } },
-          product: { select: { id: true, name: true } },
-          sale: { select: { id: true, receiptNumber: true, occurredAt: true, totalMinor: true } },
-          shift: { select: { id: true, shiftNumber: true, shiftName: true, openedAt: true } },
-        },
-      }),
-    ]);
-    return {
-      records: records.map((record) => ({ ...record, businessDate: cairoDate(record.occurredAt) })),
-      totals: { matchingReturns: aggregate._count._all, refundedAmountMinor: aggregate._sum.amountMinor ?? 0 },
-      pagination: { page: query.page, pageSize: query.pageSize, total },
-      expenses: { supported: false, message: 'Expenses are not modeled separately from return records.' },
-    };
-  }
-
   async resetBusinessData(user: AuthenticatedUser, rawBody: unknown) {
     if (this.resetInProgress) throw new ConflictException('Another reset is already in progress');
     const body = resetBusinessDataSchema.parse(rawBody);
@@ -547,6 +445,7 @@ export class BusinessService {
           data: { status: 'RESET', message: 'Invalidated by an administrator business-data reset' },
         });
         await tx.returnRecord.deleteMany();
+        await tx.expense.deleteMany();
         await tx.stockMovement.deleteMany();
         await tx.purchase.deleteMany();
         await tx.sale.deleteMany();
@@ -554,11 +453,11 @@ export class BusinessService {
         const audit = await tx.auditEvent.create({
           data: {
             actorId: user.id, action: 'BUSINESS_DATA_RESET', entityType: 'BusinessData', entityId: 'all-transactional-records',
-            details: { scope: ['sales', 'receipts', 'returns', 'purchases', 'shifts', 'inventory movements'], syncReceiptsRetainedAsResetTombstones: true, configurationPreserved: true, offlineDataCleared: false, occurredAt: new Date().toISOString() },
+            details: { scope: ['sales', 'receipts', 'legacy returns', 'expenses', 'purchases', 'shifts', 'inventory movements'], syncReceiptsRetainedAsResetTombstones: true, configurationPreserved: true, offlineDataCleared: false, occurredAt: new Date().toISOString() },
             occurredAt: new Date(),
           },
         });
-        return { reset: true, auditEventId: audit.id, preserved: ['users', 'roles', 'products', 'categories', 'suppliers', 'inventory catalog', 'settings'] };
+        return { reset: true, auditEventId: audit.id, preserved: ['users', 'roles', 'products', 'categories', 'expense categories', 'suppliers', 'inventory catalog', 'settings'] };
       });
     } finally {
       this.resetInProgress = false;
@@ -576,20 +475,11 @@ export class BusinessService {
       occurredAt: range,
       ...(user.role === 'ADMIN' ? {} : { userId: user.id }),
     };
-    const returnWhere: Prisma.ReturnRecordWhereInput = {
-      occurredAt: range,
-      ...(user.role === 'ADMIN' ? {} : { userId: user.id }),
-    };
-    const [sales, returnAggregate, productGroups, shiftGroups, dailyGroups, missingCostCount] = await Promise.all([
+    const [sales, productGroups, shiftGroups, dailyGroups, missingCostCount] = await Promise.all([
       this.prisma.sale.aggregate({
         where: salesWhere,
         _count: { _all: true },
         _sum: { totalMinor: true, costMinor: true },
-      }),
-      this.prisma.returnRecord.aggregate({
-        where: returnWhere,
-        _sum: { amountMinor: true },
-        _count: { _all: true },
       }),
       this.prisma.saleLine.groupBy({
         by: ['productId', 'productNameSnapshot'],
@@ -605,11 +495,12 @@ export class BusinessService {
         _count: { _all: true },
       }),
       this.prisma.$queryRaw<Array<{ date: string; sales: bigint; totalMinor: bigint }>>(Prisma.sql`
-        SELECT TO_CHAR("occurredAt" AT TIME ZONE 'Africa/Cairo', 'YYYY-MM-DD') AS "date",
+        SELECT TO_CHAR(("occurredAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Cairo', 'YYYY-MM-DD') AS "date",
                COUNT(*)::bigint AS "sales",
                COALESCE(SUM("totalMinor"), 0)::bigint AS "totalMinor"
         FROM "Sale"
-        WHERE "occurredAt" >= ${fromDate} AND "occurredAt" < ${toDate}
+        WHERE "occurredAt" >= (${fromDate.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+          AND "occurredAt" < (${toDate.toISOString()}::timestamptz AT TIME ZONE 'UTC')
           ${user.role === 'ADMIN' ? Prisma.empty : Prisma.sql`AND "userId" = ${user.id}::uuid`}
         GROUP BY "date"
         ORDER BY "date"
@@ -630,8 +521,6 @@ export class BusinessService {
       to: toDate.toISOString(),
       salesCount: sales._count._all,
       grossRevenueMinor,
-      returnsCount: returnAggregate._count._all,
-      returnsAmountMinor: returnAggregate._sum.amountMinor ?? 0,
       ...(user.role === 'ADMIN'
         ? {
             grossProfitMinor: missingCostCount === 0 ? grossRevenueMinor - knownCostMinor : null,
@@ -713,7 +602,7 @@ export class BusinessService {
           },
         },
         directInventoryItem: {
-          select: { id: true, name: true, unit: true, quantityOnHand: true },
+          select: { id: true, name: true, unit: true, quantityOnHand: true, averageUnitCostMinor: true },
         },
       },
     });
@@ -906,7 +795,7 @@ export class BusinessService {
   }
 
   async getInventory() {
-    return this.prisma.inventoryItem.findMany({
+    const items = await this.prisma.inventoryItem.findMany({
       where: { active: true },
       orderBy: { name: 'asc' },
       include: {
@@ -914,6 +803,211 @@ export class BusinessService {
         units: { orderBy: { name: 'asc' } },
       },
     });
+    const lastMovements = items.length
+      ? await this.prisma.stockMovement.groupBy({
+          by: ['inventoryItemId'],
+          where: { inventoryItemId: { in: items.map((item) => item.id) } },
+          _max: { occurredAt: true },
+        })
+      : [];
+    const lastMovementMap = new Map(lastMovements.map((row) => [row.inventoryItemId, row._max.occurredAt]));
+    return items.map((item) => {
+      const quantity = item.quantityOnHand;
+      const status = quantity.lte(0) ? 'OUT' : quantity.lte(item.reorderThreshold) ? 'LOW' : 'OK';
+      const lastMovementAt = lastMovementMap.get(item.id) ?? null;
+      return {
+        ...item,
+        status,
+        // Value of stock on hand at the weighted-average purchase price; null when no price is known.
+        totalValueMinor: item.averageUnitCostMinor && quantity.gt(0) ? minor(quantity.mul(item.averageUnitCostMinor)) : (quantity.lte(0) ? 0 : null),
+        lastUpdatedAt: lastMovementAt && lastMovementAt > item.updatedAt ? lastMovementAt : item.updatedAt,
+      };
+    });
+  }
+
+  /** V2 simple stock item: name, category, unit, opening quantity and unit price. */
+  async createSimpleInventoryItem(user: AuthenticatedUser, rawBody: unknown) {
+    const body = simpleInventoryItemSchema.parse(rawBody);
+    return this.prisma.$transaction(async (tx) => {
+      const duplicate = await tx.inventoryItem.findFirst({
+        where: { active: true, name: { equals: body.name, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      if (duplicate) throw new ConflictException('A stock item with this name already exists');
+      const quantity = new Prisma.Decimal(body.quantity);
+      const unitCost = body.unitCostMinor === undefined || body.unitCostMinor === null ? null : new Prisma.Decimal(body.unitCostMinor);
+      const item = await tx.inventoryItem.create({
+        data: {
+          name: body.name,
+          category: body.category || null,
+          notes: body.notes || null,
+          unit: body.unit,
+          reorderThreshold: new Prisma.Decimal(body.reorderThreshold),
+          quantityOnHand: quantity,
+          averageUnitCostMinor: unitCost,
+          units: { create: [{ name: body.unit, factorToBase: new Prisma.Decimal(1) }] },
+        },
+        include: { units: true },
+      });
+      if (quantity.gt(0)) {
+        await tx.stockMovement.create({
+          data: {
+            inventoryItemId: item.id,
+            quantityDelta: quantity,
+            unitCostMinor: unitCost,
+            source: 'STOCK_IN',
+            reason: 'Opening stock',
+            createdBy: user.id,
+            occurredAt: new Date(),
+          },
+        });
+      }
+      await this.audit(tx, user.id, 'INVENTORY_ITEM_CREATED', 'InventoryItem', item.id, {
+        name: item.name,
+        unit: item.unit,
+        category: item.category,
+        openingQuantity: quantity.toString(),
+        unitCostMinor: unitCost?.toString() ?? null,
+      });
+      return item;
+    });
+  }
+
+  async updateInventoryItem(user: AuthenticatedUser, id: string, rawBody: unknown) {
+    const body = updateInventoryItemSchema.parse(rawBody);
+    return this.prisma.$transaction(async (tx) => {
+      const previous = await tx.inventoryItem.findUnique({ where: { id } });
+      if (!previous) throw new NotFoundException('Inventory item was not found');
+      if (body.name && body.name.toLowerCase() !== previous.name.toLowerCase()) {
+        const duplicate = await tx.inventoryItem.findFirst({
+          where: { id: { not: id }, active: true, name: { equals: body.name, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (duplicate) throw new ConflictException('A stock item with this name already exists');
+      }
+      if (body.active === false) {
+        const usedBy = await tx.product.count({
+          where: { active: true, OR: [{ directInventoryItemId: id }, { recipe: { some: { inventoryItemId: id } } }] },
+        });
+        if (usedBy > 0) throw new ConflictException(`This item is used by ${usedBy} active product(s). Remove it from their recipes first.`);
+      }
+      const item = await tx.inventoryItem.update({
+        where: { id },
+        data: {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.category !== undefined ? { category: body.category || null } : {}),
+          ...(body.notes !== undefined ? { notes: body.notes || null } : {}),
+          ...(body.reorderThreshold !== undefined ? { reorderThreshold: new Prisma.Decimal(body.reorderThreshold) } : {}),
+          ...(body.active !== undefined ? { active: body.active } : {}),
+        },
+      });
+      await this.audit(tx, user.id, 'INVENTORY_ITEM_UPDATED', 'InventoryItem', id, {
+        previous: { name: previous.name, category: previous.category, notes: previous.notes, reorderThreshold: previous.reorderThreshold.toString(), active: previous.active },
+        current: { name: item.name, category: item.category, notes: item.notes, reorderThreshold: item.reorderThreshold.toString(), active: item.active },
+      });
+      return item;
+    });
+  }
+
+  /**
+   * Stock In adds stock (a unit price updates the weighted-average cost, like a purchase).
+   * Stock Out removes stock (waste, staff use). Adjustment sets the counted quantity.
+   */
+  async recordStockMovement(user: AuthenticatedUser, rawBody: unknown) {
+    const body = stockMovementSchema.parse(rawBody);
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "InventoryItem" WHERE "id" = ${body.inventoryItemId}::uuid FOR UPDATE`);
+      const item = await tx.inventoryItem.findUnique({ where: { id: body.inventoryItemId }, include: { units: true } });
+      if (!item?.active) throw new NotFoundException('Inventory item was not found');
+      const unit = body.unitId
+        ? item.units.find((candidate) => candidate.id === body.unitId)
+        : item.units.find((candidate) => candidate.name === item.unit);
+      if (!unit) throw new BadRequestException('Selected inventory unit is unavailable');
+      const entered = new Prisma.Decimal(body.quantity);
+      if (body.type !== 'ADJUSTMENT' && entered.lte(0)) throw new BadRequestException('Quantity must be greater than zero');
+      const baseQuantity = entered.mul(unit.factorToBase);
+      if (baseQuantity.decimalPlaces() > 3) {
+        throw new BadRequestException('Converted quantity exceeds the inventory precision of three decimal places');
+      }
+      let delta: Prisma.Decimal;
+      let nextAverage = item.averageUnitCostMinor;
+      let movementCost = item.averageUnitCostMinor;
+      if (body.type === 'STOCK_IN') {
+        delta = baseQuantity;
+        if (body.unitCostMinor !== undefined && body.unitCostMinor !== null) {
+          const receivedCost = new Prisma.Decimal(body.unitCostMinor).div(unit.factorToBase);
+          movementCost = receivedCost;
+          const newQuantity = item.quantityOnHand.plus(delta);
+          nextAverage = item.quantityOnHand.gt(0) && item.averageUnitCostMinor && newQuantity.gt(0)
+            ? item.quantityOnHand.mul(item.averageUnitCostMinor).plus(delta.mul(receivedCost)).div(newQuantity)
+            : receivedCost;
+        }
+      } else if (body.type === 'STOCK_OUT') {
+        delta = baseQuantity.negated();
+        if (item.quantityOnHand.plus(delta).lt(0)) {
+          throw new BadRequestException(`Only ${item.quantityOnHand.toString()} ${item.unit} of ${item.name} is in stock`);
+        }
+      } else {
+        if (baseQuantity.lt(0)) throw new BadRequestException('The counted quantity cannot be negative');
+        delta = baseQuantity.minus(item.quantityOnHand);
+        if (delta.isZero()) throw new BadRequestException('The counted quantity equals the current quantity; nothing to adjust');
+      }
+      const updated = await tx.inventoryItem.update({
+        where: { id: item.id },
+        data: { quantityOnHand: { increment: delta }, averageUnitCostMinor: nextAverage },
+      });
+      const movement = await tx.stockMovement.create({
+        data: {
+          inventoryItemId: item.id,
+          quantityDelta: delta,
+          unitCostMinor: movementCost,
+          source: body.type,
+          reason: body.notes || (body.type === 'ADJUSTMENT' ? `Counted ${baseQuantity.toString()} ${item.unit}` : null),
+          createdBy: user.id,
+          occurredAt: new Date(),
+        },
+      });
+      await this.audit(tx, user.id, `INVENTORY_${body.type}`, 'InventoryItem', item.id, {
+        movementId: movement.id,
+        quantityDelta: delta.toString(),
+        previousQuantity: item.quantityOnHand.toString(),
+        currentQuantity: updated.quantityOnHand.toString(),
+        unitCostMinor: movementCost?.toString() ?? null,
+        notes: body.notes ?? null,
+      });
+      return { item: updated, movement };
+    });
+  }
+
+  async getInventoryHistory(rawQuery: unknown) {
+    const query = inventoryHistoryQuerySchema.parse(rawQuery);
+    const where: Prisma.StockMovementWhereInput = {
+      ...(query.itemId ? { inventoryItemId: query.itemId } : {}),
+      ...(query.type ? { source: query.type } : {}),
+      ...(query.from || query.to
+        ? { occurredAt: { ...(query.from ? { gte: new Date(query.from) } : {}), ...(query.to ? { lt: new Date(query.to) } : {}) } }
+        : {}),
+    };
+    const [total, records] = await Promise.all([
+      this.prisma.stockMovement.count({ where }),
+      this.prisma.stockMovement.findMany({
+        where,
+        orderBy: { occurredAt: 'desc' },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+        include: {
+          inventoryItem: { select: { id: true, name: true, unit: true, category: true } },
+          user: { select: { displayName: true, username: true } },
+        },
+      }),
+    ]);
+    return {
+      records: records.map((record) => ({
+        ...record,
+        valueMinor: record.unitCostMinor ? minor(record.quantityDelta.abs().mul(record.unitCostMinor)) : null,
+      })),
+      pagination: { page: query.page, pageSize: query.pageSize, total },
+    };
   }
 
   async createInventoryItem(user: AuthenticatedUser, rawBody: unknown) {
@@ -995,10 +1089,72 @@ export class BusinessService {
     });
   }
 
-  async getSuppliers() {
-    return this.prisma.supplier.findMany({
+  async getSuppliers(search?: string) {
+    const term = search?.trim().slice(0, 160);
+    const suppliers = await this.prisma.supplier.findMany({
+      where: term
+        ? {
+            OR: [
+              { name: { contains: term, mode: 'insensitive' } },
+              { phone: { contains: term, mode: 'insensitive' } },
+              { email: { contains: term, mode: 'insensitive' } },
+              { notes: { contains: term, mode: 'insensitive' } },
+              { suppliedItems: { contains: term, mode: 'insensitive' } },
+              { purchases: { some: { reference: { contains: term, mode: 'insensitive' } } } },
+              { purchases: { some: { lines: { some: { inventoryItem: { name: { contains: term, mode: 'insensitive' } } } } } } },
+            ],
+          }
+        : {},
       orderBy: { name: 'asc' },
       include: { _count: { select: { purchases: true } } },
+    });
+    if (!suppliers.length) return [];
+    const stats = await this.prisma.$queryRaw<Array<{ supplierId: string; total: Prisma.Decimal; lastPurchaseAt: Date | null; materials: string[] | null }>>(Prisma.sql`
+      SELECT pu."supplierId" AS "supplierId",
+             COALESCE(SUM(pl."quantity" * pl."unitCostMinor"), 0)::numeric AS "total",
+             MAX(pu."receivedAt") AS "lastPurchaseAt",
+             ARRAY_AGG(DISTINCT i."name") FILTER (WHERE i."name" IS NOT NULL) AS "materials"
+      FROM "Purchase" pu
+      LEFT JOIN "PurchaseLine" pl ON pl."purchaseId" = pu."id"
+      LEFT JOIN "InventoryItem" i ON i."id" = pl."inventoryItemId"
+      WHERE pu."supplierId" IN (${Prisma.join(suppliers.map((supplier) => Prisma.sql`${supplier.id}::uuid`))})
+      GROUP BY pu."supplierId"`);
+    const statMap = new Map(stats.map((row) => [row.supplierId, row]));
+    return suppliers.map((supplier) => {
+      const stat = statMap.get(supplier.id);
+      return {
+        ...supplier,
+        purchasedMaterials: stat?.materials ?? [],
+        totalPurchasedMinor: minor(stat?.total),
+        lastPurchaseAt: stat?.lastPurchaseAt ?? null,
+      };
+    });
+  }
+
+  async getSupplier(id: string) {
+    const supplier = await this.prisma.supplier.findUnique({ where: { id } });
+    if (!supplier) throw new NotFoundException('Supplier was not found');
+    const purchases = await this.getPurchases({ supplierId: id });
+    return {
+      ...supplier,
+      purchases,
+      totalPurchasedMinor: purchases.reduce((sum, purchase) => sum + purchase.totalMinor, 0),
+      lastPurchaseAt: purchases[0]?.receivedAt ?? null,
+      purchasedMaterials: [...new Set(purchases.flatMap((purchase) => purchase.lines.map((line) => line.inventoryItem.name)))].sort(),
+    };
+  }
+
+  async updateSupplier(user: AuthenticatedUser, id: string, rawBody: unknown) {
+    const body = updateSupplierSchema.parse(rawBody);
+    return this.prisma.$transaction(async (tx) => {
+      const previous = await tx.supplier.findUnique({ where: { id } });
+      if (!previous) throw new NotFoundException('Supplier was not found');
+      const supplier = await tx.supplier.update({ where: { id }, data: body });
+      await this.audit(tx, user.id, 'SUPPLIER_UPDATED', 'Supplier', id, {
+        previous: { name: previous.name, phone: previous.phone, email: previous.email, notes: previous.notes, suppliedItems: previous.suppliedItems, active: previous.active },
+        current: { name: supplier.name, phone: supplier.phone, email: supplier.email, notes: supplier.notes, suppliedItems: supplier.suppliedItems, active: supplier.active },
+      });
+      return supplier;
     });
   }
 
@@ -1041,6 +1197,7 @@ export class BusinessService {
         data: {
           supplierId: supplier.id,
           reference: body.reference || null,
+          notes: body.notes || null,
           receivedBy: user.id,
           receivedAt: new Date(body.receivedAt),
           lines: {
@@ -1090,16 +1247,97 @@ export class BusinessService {
     });
   }
 
-  async getPurchases() {
-    return this.prisma.purchase.findMany({
+  async getPurchases(rawQuery: unknown = {}) {
+    const query = purchasesQuerySchema.parse(rawQuery ?? {});
+    const term = query.search?.trim();
+    const purchases = await this.prisma.purchase.findMany({
+      where: {
+        ...(query.supplierId ? { supplierId: query.supplierId } : {}),
+        ...(query.from || query.to
+          ? { receivedAt: { ...(query.from ? { gte: new Date(query.from) } : {}), ...(query.to ? { lt: new Date(query.to) } : {}) } }
+          : {}),
+        ...(term
+          ? {
+              OR: [
+                { reference: { contains: term, mode: 'insensitive' } },
+                { notes: { contains: term, mode: 'insensitive' } },
+                { supplier: { name: { contains: term, mode: 'insensitive' } } },
+                { lines: { some: { inventoryItem: { name: { contains: term, mode: 'insensitive' } } } } },
+              ],
+            }
+          : {}),
+      },
       orderBy: { receivedAt: 'desc' },
       take: 500,
       include: {
-        supplier: { select: { name: true } },
+        supplier: { select: { id: true, name: true } },
         user: { select: { displayName: true } },
         lines: { include: { inventoryItem: { select: { name: true, unit: true } } } },
       },
     });
+    return purchases.map((purchase) => ({
+      ...purchase,
+      totalMinor: purchase.lines.reduce((sum, line) => sum + minor(line.quantity.mul(line.unitCostMinor)), 0),
+    }));
+  }
+
+  /**
+   * Sales history with search (receipt number, product, cashier), filters and pagination.
+   * Cashiers only see their own sales and never see cost fields.
+   */
+  async getSalesHistory(user: AuthenticatedUser, raw: Record<string, string | undefined>) {
+    const page = Math.max(1, Number.parseInt(raw.page ?? '1', 10) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number.parseInt(raw.pageSize ?? '25', 10) || 25));
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (raw.shiftId && !uuidPattern.test(raw.shiftId)) throw new BadRequestException('Invalid shift identifier');
+    if (raw.paymentMethod && !['CASH', 'INSTAPAY', 'UNSPECIFIED'].includes(raw.paymentMethod)) {
+      throw new BadRequestException('Unknown payment method');
+    }
+    const search = raw.search?.trim().replace(/^#/, '').slice(0, 120);
+    const where: Prisma.SaleWhereInput = {
+      occurredAt: parseRange(raw.from, raw.to),
+      ...(user.role === 'ADMIN' ? {} : { userId: user.id }),
+      ...(raw.shiftId ? { shiftId: raw.shiftId } : {}),
+      ...(raw.paymentMethod === 'UNSPECIFIED' ? { paymentMethod: null } : raw.paymentMethod ? { paymentMethod: raw.paymentMethod as 'CASH' | 'INSTAPAY' } : {}),
+      ...(search
+        ? {
+            OR: [
+              ...(uuidPattern.test(search) ? [{ id: search }] : []),
+              ...(/^\d{1,9}$/.test(search) ? [{ receiptNumber: Number(search) }] : []),
+              { lines: { some: { productNameSnapshot: { contains: search, mode: 'insensitive' as const } } } },
+              { user: { displayName: { contains: search, mode: 'insensitive' as const } } },
+              { user: { username: { contains: search, mode: 'insensitive' as const } } },
+              { customerName: { contains: search, mode: 'insensitive' as const } },
+            ],
+          }
+        : {}),
+    };
+    const [total, sums, records] = await Promise.all([
+      this.prisma.sale.count({ where }),
+      this.prisma.sale.aggregate({ where, _sum: { totalMinor: true } }),
+      this.prisma.sale.findMany({
+        where,
+        orderBy: { occurredAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          user: { select: { displayName: true, username: true } },
+          shift: { select: { id: true, shiftNumber: true, shiftName: true, openedAt: true } },
+          lines: true,
+        },
+      }),
+    ]);
+    const visible = user.role === 'ADMIN'
+      ? records
+      : records.map((sale) => ({
+          ...Object.fromEntries(Object.entries(sale).filter(([key]) => key !== 'costMinor')),
+          lines: sale.lines.map((line) => Object.fromEntries(Object.entries(line).filter(([key]) => key !== 'lineCostMinor'))),
+        }));
+    return {
+      records: visible,
+      totals: { count: total, amountMinor: sums._sum.totalMinor ?? 0 },
+      pagination: { page, pageSize, total },
+    };
   }
 
   async getUsers() {
@@ -1435,7 +1673,8 @@ export class BusinessService {
         totalMinor += lineTotalMinor;
 
         let productCostMinor = new Prisma.Decimal(0);
-        let productCostKnown = true;
+        // A product with no recipe and no direct stock item has no recorded cost: unknown, not free.
+        let productCostKnown = product.recipe.length > 0 || product.directInventoryItem !== null;
         for (const recipeLine of product.recipe) {
           const itemCost = recipeLine.inventoryItem.averageUnitCostMinor;
           if (itemCost === null) {
@@ -1539,71 +1778,9 @@ export class BusinessService {
       return receiptNumber;
     }
 
-    const existing = await tx.returnRecord.findUnique({ where: { id: event.payload.id } });
-    if (existing) {
-      if (existing.userId !== user.id) throw new ConflictException('Return identity belongs to another cashier');
-      return;
-    }
-    if (user.role !== 'CASHIER' && user.role !== 'ADMIN') {
-      throw new ConflictException('Only administrators and cashiers can record a return');
-    }
-    const activeShift = event.payload.shiftId
-      ? await tx.shift.findUnique({ where: { id: event.payload.shiftId } })
-      : null;
-    if (event.payload.shiftId && (!activeShift || activeShift.closedAt || activeShift.openedBy !== user.id)) {
-      throw new ConflictException('The return must be linked to your active shift');
-    }
-    if (event.payload.saleId) {
-      const sale = await tx.sale.findUnique({
-        where: { id: event.payload.saleId },
-        include: { lines: true },
-      });
-      if (!sale) throw new ConflictException('The referenced sale is unavailable');
-      if (!event.payload.saleLineId || !event.payload.returnedQuantity) {
-        throw new ConflictException('A sale-linked return requires a sale line and returned quantity');
-      }
-      await tx.$queryRaw(Prisma.sql`
-        SELECT "id" FROM "SaleLine" WHERE "id" = ${event.payload.saleLineId}::uuid FOR UPDATE
-      `);
-      const line = sale.lines.find((candidate) => candidate.id === event.payload.saleLineId);
-      if (!line || (event.payload.productId && line.productId !== event.payload.productId)) {
-        throw new ConflictException('The selected sale line was not part of the referenced sale');
-      }
-      const requestedQuantity = new Prisma.Decimal(event.payload.returnedQuantity);
-      const priorReturns = await tx.returnRecord.aggregate({
-        where: { saleLineId: line.id },
-        _sum: { returnedQuantity: true, amountMinor: true },
-      });
-      const returnedQuantity = new Prisma.Decimal(priorReturns._sum.returnedQuantity ?? 0);
-      const remainingQuantity = line.quantity.minus(returnedQuantity);
-      const remainingAmount = line.lineTotalMinor - (priorReturns._sum.amountMinor ?? 0);
-      if (requestedQuantity.lte(0) || requestedQuantity.gt(remainingQuantity)) {
-        throw new ConflictException(`Return quantity exceeds the remaining refundable quantity (${remainingQuantity.toString()})`);
-      }
-      if (event.payload.amountMinor > remainingAmount) {
-        throw new ConflictException(`Return amount exceeds the remaining refundable amount (${remainingAmount} minor units)`);
-      }
-    }
-    const returned = await tx.returnRecord.create({
-      data: {
-        id: event.payload.id,
-        amountMinor: event.payload.amountMinor,
-        returnedQuantity: event.payload.returnedQuantity ? new Prisma.Decimal(event.payload.returnedQuantity) : null,
-        reason: event.payload.reason,
-        saleId: event.payload.saleId ?? null,
-        saleLineId: event.payload.saleLineId ?? null,
-        productId: event.payload.productId ?? null,
-        shiftId: event.payload.shiftId ?? null,
-        userId: user.id,
-        occurredAt: new Date(event.occurredAt),
-      },
-    });
-    await this.audit(tx, user.id, 'RETURN_RECORDED', 'ReturnRecord', returned.id, {
-      amountMinor: returned.amountMinor,
-      saleId: returned.saleId,
-      saleLineId: returned.saleLineId,
-      returnedQuantity: returned.returnedQuantity?.toString() ?? null,
-    });
+    // V2: the returns workflow was removed. Historical ReturnRecord rows stay untouched, but a
+    // return still queued on an old device is answered with a conflict and never recorded.
+    throw new ConflictException('Returns are no longer recorded in CHRISTO CAFE. This queued return was not saved.');
   }
 
   private async audit(

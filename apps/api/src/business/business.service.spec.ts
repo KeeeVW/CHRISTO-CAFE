@@ -58,7 +58,7 @@ describe('BusinessService.getSales', () => {
     expect(parsed.type === 'SALE' && parsed.payload.paymentMethod).toBeUndefined();
   });
 
-  describe('BusinessService admin returns and reset safeguards', () => {
+  describe('BusinessService reset safeguards', () => {
     const admin: AuthenticatedUser = {
       id: '2eb7b6df-d2d8-4e4c-a3c1-469b310b58d0',
       username: 'admin',
@@ -66,43 +66,6 @@ describe('BusinessService.getSales', () => {
       role: 'ADMIN',
       active: true,
     };
-
-    it('applies combined filters while calculating totals across all matching records', async () => {
-      const records = [{
-        id: 'return-1',
-        amountMinor: 250,
-        occurredAt: new Date('2026-10-24T08:30:00.000Z'),
-        user: { id: admin.id, displayName: 'Admin', username: 'admin' },
-        product: { id: 'product-1', name: 'Latte' },
-        sale: { id: 'sale-1', receiptNumber: 14, occurredAt: new Date(), totalMinor: 1000 },
-        shift: { id: 'shift-1', shiftNumber: 2, shiftName: 'Morning', openedAt: new Date() },
-      }];
-      const prisma = {
-        returnRecord: {
-          count: jest.fn().mockResolvedValue(2),
-          aggregate: jest.fn().mockResolvedValue({ _count: { _all: 2 }, _sum: { amountMinor: 500 } }),
-          findMany: jest.fn().mockResolvedValue(records),
-        },
-      } as unknown as PrismaService;
-      const result = await new BusinessService(prisma).getAdminReturns(admin, {
-        reason: 'wrong item',
-        minAmountMinor: 100,
-        maxAmountMinor: 500,
-        productName: 'latte',
-        page: 1,
-        pageSize: 1,
-      });
-
-      expect(prisma.returnRecord.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: expect.objectContaining({
-          reason: { contains: 'wrong item', mode: 'insensitive' },
-          amountMinor: { gte: 100, lte: 500 },
-          product: { name: { contains: 'latte', mode: 'insensitive' } },
-        }),
-        take: 1,
-      }));
-      expect(result.totals).toEqual({ matchingReturns: 2, refundedAmountMinor: 500 });
-    });
 
     it('rejects reset requests with an incorrect administrator password before deleting data', async () => {
       const deleteMany = jest.fn();
@@ -155,25 +118,25 @@ describe('BusinessService.getSales', () => {
       const service = new BusinessService({
         shift: { findUnique },
         sale: { aggregate, count, findMany: jest.fn().mockResolvedValue([{ id: 'sale-1' }]) },
-        returnRecord: { aggregate, findMany: jest.fn().mockResolvedValue([{ id: 'return-1' }]) },
+        expense: { aggregate },
       } as unknown as PrismaService);
 
       const result = await service.getShiftReport({ ...user, role: 'ADMIN' }, shiftId);
 
       expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: shiftId } }));
       expect(aggregate).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: { shiftId } }));
-      expect(aggregate).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { shiftId } }));
+      expect(aggregate).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { shiftId, deletedAt: null } }));
       expect(result).toMatchObject({
         id: shiftId,
         shiftNumber: 12,
         salesCount: 2,
         saleIds: ['sale-1'],
         grossRevenueMinor: 3000,
-        returnsCount: 1,
-        returnIds: ['return-1'],
-        returnsAmountMinor: 200,
+        expensesCount: 1,
+        expensesMinor: 200,
         grossProfitMinor: 1749,
       });
+      expect(result).not.toHaveProperty('returnsCount');
     });
 
     it('does not expose another cashier shift report', async () => {
@@ -256,13 +219,6 @@ describe('BusinessService.getSales', () => {
           }])
           .mockResolvedValueOnce([]),
       },
-      returnRecord: {
-        groupBy: jest.fn().mockResolvedValue([{
-          shiftId,
-          _count: { _all: 1 },
-          _sum: { amountMinor: 200 },
-        }]),
-      },
     };
     const service = new BusinessService(prisma as unknown as PrismaService);
 
@@ -271,8 +227,6 @@ describe('BusinessService.getSales', () => {
     expect(result).toMatchObject({
       salesCount: 2,
       salesTotalMinor: 3000,
-      returnsCount: 1,
-      returnTotalMinor: 200,
       grossProfitMinor: 1749,
       salesWithMissingCost: 0,
     });

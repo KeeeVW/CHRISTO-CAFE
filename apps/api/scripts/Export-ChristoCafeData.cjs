@@ -23,6 +23,8 @@ const tables = [
   ['SaleLine', 'saleLine'],
   ['ReturnRecord', 'returnRecord'],
   ['StockMovement', 'stockMovement'],
+  ['ExpenseCategory', 'expenseCategory'],
+  ['Expense', 'expense'],
   ['AuditEvent', 'auditEvent'],
   ['SyncReceipt', 'syncReceipt'],
   ['User', 'user', {

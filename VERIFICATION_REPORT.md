@@ -8,7 +8,14 @@ Only results that were actually executed are listed. Real accounts were never us
 testing: browser tests ran against a restored copy of the database with generated test
 accounts, and automated tests run against `christo_cafe_test`.
 
-## Automated tests
+## V2 upgrade (2026-12-10)
+
+V2 results are in [V2_TEST_REPORT.md](./V2_TEST_REPORT.md): API unit 33/33, API e2e
+28/28, web unit 85/85, lint and type checks clean, plus a browser walkthrough of every
+new page on an isolated restored copy. The tables below are the earlier recovery
+verification and are kept for the record.
+
+## Automated tests (recovery, before V2)
 
 | Check | Result |
 | --- | --- |

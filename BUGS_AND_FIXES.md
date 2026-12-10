@@ -102,7 +102,24 @@ named in its "Verified by" line. Commit history: `fb36ada` (source as found),
 
 ## Observations not changed (owner decision needed)
 
-- Products without a recipe have no recorded cost, so reports show their gross profit as
-  100 % margin. Changing that is a business-rule decision.
+- ~~Products without a recipe have no recorded cost, so reports show their gross profit as
+  100 % margin.~~ Resolved in V2: sales without cost data are reported separately and are
+  not counted as profit; no cost is invented.
 - The database role `christo` is a PostgreSQL superuser. Works, but a least-privilege role
   would be safer (the e2e tests need only `CREATEDB`).
+
+## V2 upgrade (2026-12-10)
+
+Found while building and testing V2; details in [V2_TEST_REPORT.md](./V2_TEST_REPORT.md).
+
+21. **Reports grouped some sales on the wrong day.** "Sales by day" grouped the UTC
+    timestamp, so late-evening Cairo sales could land on the next calendar day. It now
+    groups by the Cairo business day. *Verified by:* e2e analytics test.
+22. **Period filters started a day early between 08:00 and 16:00** (introduced during V2
+    development, caught by browser testing): the 08:00 cutoff was applied twice. Fixed in
+    `businessToday()`; regression tests added.
+23. **POS checkout partly hidden at 1366×768** with a long order. The cart height now fits
+    the space below its top edge; checked with 18 lines.
+24. **Opening cash rejected Arabic-Indic digits** (٥٠٠). Digits are normalised first.
+25. **CSV export wrote count changes as `'+1` text.** Changes are written as plain numbers.
+

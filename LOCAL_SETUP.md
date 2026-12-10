@@ -45,6 +45,17 @@ PostgreSQL service (and that it starts automatically), a real database query, AP
 health, the web page and its files, the sign-in endpoint, who owns ports 3100/5800,
 and that exactly one API and one web server are running.
 
+### Who sees what (V2)
+
+- **Administrator** (English): Overview, Point of sale, Sales history, Shift history,
+  Expenses, Sales reports, Products, Inventory, Suppliers & purchases, User management.
+- **Cashier** — Morning and Night accounts (Egyptian Arabic, right-to-left): Home,
+  Point of sale, Sales history and Shift history, limited to their own sales and shifts.
+- Business days run 08:00 → 08:00 Cairo time in every period filter and report.
+- After updating the app, if the browser still shows the old screens, reload once
+  (the app caches its files for offline use).
+  See [V2_CHANGELOG.md](./V2_CHANGELOG.md).
+
 ## If something goes wrong
 
 - A message box or console message explains the problem. Logs are in

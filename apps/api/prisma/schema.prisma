@@ -26,6 +26,8 @@ enum MovementSource {
   PURCHASE
   SALE
   ADJUSTMENT
+  STOCK_IN
+  STOCK_OUT
 }
 
 model User {
@@ -45,6 +47,7 @@ model User {
   purchases    Purchase[]
   movements    StockMovement[]
   auditEvents  AuditEvent[]
+  expenses     Expense[]       @relation("ExpenseRecordedBy")
 }
 
 model Session {
@@ -110,6 +113,8 @@ model InventoryItem {
   quantityOnHand       Decimal         @default(0) @db.Decimal(16, 3)
   reorderThreshold     Decimal         @default(0) @db.Decimal(16, 3)
   averageUnitCostMinor Decimal?        @db.Decimal(16, 4)
+  category             String?         @db.VarChar(80)
+  notes                String?         @db.VarChar(500)
   active               Boolean         @default(true)
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
@@ -147,15 +152,16 @@ model RecipeLine {
 }
 
 model Supplier {
-  id        String     @id @default(uuid()) @db.Uuid
-  name      String     @db.VarChar(160)
-  phone     String?    @db.VarChar(40)
-  email     String?    @db.VarChar(254)
-  notes     String?    @db.VarChar(500)
-  active    Boolean    @default(true)
-  createdAt DateTime   @default(now())
-  updatedAt DateTime   @updatedAt
-  purchases Purchase[]
+  id            String     @id @default(uuid()) @db.Uuid
+  name          String     @db.VarChar(160)
+  phone         String?    @db.VarChar(40)
+  email         String?    @db.VarChar(254)
+  notes         String?    @db.VarChar(500)
+  suppliedItems String?    @db.VarChar(500)
+  active        Boolean    @default(true)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  purchases     Purchase[]
 
   @@index([active, name])
 }
@@ -164,6 +170,7 @@ model Purchase {
   id         String         @id @default(uuid()) @db.Uuid
   supplierId String         @db.Uuid
   reference  String?        @db.VarChar(100)
+  notes      String?        @db.VarChar(500)
   receivedBy String         @db.Uuid
   receivedAt DateTime       @default(now())
   createdAt  DateTime       @default(now())
@@ -191,21 +198,22 @@ model PurchaseLine {
 }
 
 model Shift {
-  id              String           @id @db.Uuid
-  shiftNumber     Int              @unique @default(autoincrement())
-  shiftName       String           @db.VarChar(120)
-  openedBy        String           @db.Uuid
-  closedBy        String?          @db.Uuid
-  openedAt        DateTime
-  closedAt        DateTime?
+  id               String           @id @db.Uuid
+  shiftNumber      Int              @unique @default(autoincrement())
+  shiftName        String           @db.VarChar(120)
+  openedBy         String           @db.Uuid
+  closedBy         String?          @db.Uuid
+  openedAt         DateTime
+  closedAt         DateTime?
   openingCashMinor Int              @default(0)
-  openingNote     String?          @db.VarChar(500)
-  closingNote     String?          @db.VarChar(500)
-  openUser        User             @relation("ShiftOpenedBy", fields: [openedBy], references: [id], onDelete: Restrict)
-  closeUser       User?            @relation("ShiftClosedBy", fields: [closedBy], references: [id], onDelete: Restrict)
-  sales           Sale[]
-  returns         ReturnRecord[]
-  receiptSequence ReceiptSequence?
+  openingNote      String?          @db.VarChar(500)
+  closingNote      String?          @db.VarChar(500)
+  openUser         User             @relation("ShiftOpenedBy", fields: [openedBy], references: [id], onDelete: Restrict)
+  closeUser        User?            @relation("ShiftClosedBy", fields: [closedBy], references: [id], onDelete: Restrict)
+  sales            Sale[]
+  returns          ReturnRecord[]
+  expenses         Expense[]
+  receiptSequence  ReceiptSequence?
 
   @@index([openedBy, openedAt])
   // The migration adds a partial unique index for the single open terminal shift.
@@ -258,6 +266,7 @@ model SaleLine {
   @@index([productId, saleId])
 }
 
+// Legacy: returns are no longer recorded (V2). Historical rows are kept as-is.
 model ReturnRecord {
   id               String    @id @db.Uuid
   amountMinor      Int
@@ -326,4 +335,39 @@ model SyncReceipt {
 
   @@index([userId, recordedAt])
   @@index([status, recordedAt])
+}
+
+model ExpenseCategory {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @unique @db.VarChar(80)
+  sortOrder Int       @default(0)
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  expenses  Expense[]
+}
+
+// A general business expenditure (not a stock purchase, not a refund).
+model Expense {
+  id            String           @id @default(uuid()) @db.Uuid
+  amountMinor   Int
+  description   String           @db.VarChar(500)
+  categoryId    String?          @db.Uuid
+  paymentMethod PaymentMethod?
+  occurredAt    DateTime
+  shiftId       String?          @db.Uuid
+  recordedBy    String           @db.Uuid
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  updatedBy     String?          @db.Uuid
+  deletedAt     DateTime?
+  deletedBy     String?          @db.Uuid
+  deleteReason  String?          @db.VarChar(500)
+  category      ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  shift         Shift?           @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  user          User             @relation("ExpenseRecordedBy", fields: [recordedBy], references: [id], onDelete: Restrict)
+
+  @@index([occurredAt])
+  @@index([shiftId])
+  @@index([categoryId])
+  @@index([deletedAt, occurredAt])
 }
