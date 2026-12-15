@@ -37,6 +37,16 @@ export function isAllowedMutatingOrigin(
   webOrigin = process.env.WEB_ORIGIN ?? DEFAULT_WEB_ORIGIN,
 ): boolean {
   const allowed = new Set(allowedOrigins(webOrigin));
-  if (originHeader) return allowed.has(originHeader);
+  if (originHeader) return allowed.has(originHeader) || isSameOrigin(originHeader, hostHeader);
   return isLoopbackHostHeader(hostHeader);
+}
+
+/** The page and the API share one address (the hosted deployment serves both). */
+function isSameOrigin(originHeader: string, hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  try {
+    return new URL(originHeader).host === hostHeader.trim().toLowerCase();
+  } catch {
+    return false;
+  }
 }

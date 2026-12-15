@@ -426,7 +426,7 @@ const AR: Record<string, string> = {
   'Standard': 'عادي',
   'Close this shift?': 'تقفل الوردية دي؟',
   'New sales will need a new shift. The shift report stays available in Shift history.': 'البيع بعد كده محتاج وردية جديدة. تقرير الوردية هيفضل موجود في سجل الورديات.',
-  'Cannot reach the CHRISTO CAFE server on this computer. Start the application with the CHRISTO CAFE shortcut and try again. An internet connection is not required.': 'السيرفر على الجهاز ده مش بيرد. شغّل البرنامج من اختصار CHRISTO CAFE وجرّب تاني. مش محتاج نت.',
+  'Cannot reach the CHRISTO CAFE server. Check the connection and try again.': 'السيرفر مش بيرد. اتأكد من الاتصال وجرّب تاني.',
 
   // ---------------------------------------------------------------- sign-in
   'Sign in': 'دخول',

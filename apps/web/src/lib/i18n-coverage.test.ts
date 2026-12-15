@@ -62,7 +62,7 @@ describe('locale behaviour', () => {
 
   it('translates known server errors for cashiers and leaves unknown text readable', () => {
     applyLocale('ar');
-    expect(tError('Cannot reach the CHRISTO CAFE server on this computer. Start the application with the CHRISTO CAFE shortcut and try again. An internet connection is not required.')).not.toMatch(/Cannot reach/);
+    expect(tError('Cannot reach the CHRISTO CAFE server. Check the connection and try again.')).not.toMatch(/Cannot reach/);
     expect(tError('Some unexpected detail')).toContain('Some unexpected detail');
     applyLocale('en');
   });

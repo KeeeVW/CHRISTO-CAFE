@@ -6,6 +6,11 @@ import { CurrentUser, Public } from './auth.decorators';
 import type { AuthenticatedUser } from './auth.types';
 import { ZodPipe } from './zod.pipe';
 
+// Hosted deployments (Vercel) are always HTTPS, so the session cookie is Secure there.
+function secureCookies(): boolean {
+  return process.env.COOKIE_SECURE === 'true' || process.env.VERCEL === '1';
+}
+
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
@@ -22,7 +27,7 @@ export class AuthController {
     const maxAge = result.expiresAt.getTime() - Date.now();
     response.cookie('cafe_session', result.token, {
       httpOnly: true,
-      secure: process.env.COOKIE_SECURE === 'true',
+      secure: secureCookies(),
       sameSite: 'strict',
       path: '/',
       maxAge,
@@ -44,7 +49,7 @@ export class AuthController {
     await this.auth.logout(request.cookies?.cafe_session);
     response.clearCookie('cafe_session', {
       httpOnly: true,
-      secure: process.env.COOKIE_SECURE === 'true',
+      secure: secureCookies(),
       sameSite: 'strict',
       path: '/',
     });

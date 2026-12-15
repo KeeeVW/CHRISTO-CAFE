@@ -52,6 +52,8 @@ function isUniqueConstraintViolation(error: unknown): boolean {
 }
 
 export async function runShiftBackup(reason: ShiftBackupReason, shiftId: string): Promise<void> {
+  // Hosted deployments have no local disk or PowerShell; the database provider keeps the backups.
+  if (process.env.VERCEL) return;
   if (process.platform !== 'win32') {
     throw new Error('Automatic shift backups require the configured Windows host.');
   }

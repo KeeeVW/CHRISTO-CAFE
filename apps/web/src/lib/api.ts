@@ -14,7 +14,7 @@ export class ApiError extends Error {
 export const SERVER_UNREACHABLE = 0;
 
 export const SERVER_UNREACHABLE_MESSAGE =
-  'Cannot reach the CHRISTO CAFE server on this computer. Start the application with the CHRISTO CAFE shortcut and try again. An internet connection is not required.';
+  'Cannot reach the CHRISTO CAFE server. Check the connection and try again.';
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;

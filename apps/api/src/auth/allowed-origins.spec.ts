@@ -31,6 +31,22 @@ describe('isAllowedMutatingOrigin', () => {
     )).toBe(false);
   });
 
+  it('accepts a page served from the same address as the API (hosted deployment)', () => {
+    expect(isAllowedMutatingOrigin(
+      'https://christo-cafe.vercel.app',
+      'christo-cafe.vercel.app',
+      'http://localhost:5800',
+    )).toBe(true);
+  });
+
+  it('rejects another site even when it targets the hosted address', () => {
+    expect(isAllowedMutatingOrigin(
+      'https://evil.example',
+      'christo-cafe.vercel.app',
+      'http://localhost:5800',
+    )).toBe(false);
+  });
+
   it('allows same-computer requests that omit Origin', () => {
     expect(isAllowedMutatingOrigin(undefined, '127.0.0.1:3100', 'http://localhost:5800')).toBe(true);
   });
