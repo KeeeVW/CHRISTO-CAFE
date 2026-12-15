@@ -37,6 +37,7 @@ import {
   cairoMonthBounds,
 } from '@christo-cafe/contracts';
 import { minor } from './finance';
+import { readTableCount } from './settings';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -72,6 +73,7 @@ export async function runShiftBackup(reason: ShiftBackupReason, shiftId: string)
     reason,
     '-ShiftId',
     shiftId,
+    ...(process.env.CHRISTO_CAFE_ENV_FILE ? ['-EnvironmentFile', process.env.CHRISTO_CAFE_ENV_FILE] : []),
   ], {
     cwd: projectRoot,
     windowsHide: true,
@@ -134,11 +136,59 @@ function toMoneyMinor(value: Prisma.Decimal): number {
 @Injectable()
 export class BusinessService {
   private resetInProgress = false;
+  /** Background backups still running (tests wait for them). */
+  readonly pendingBackups = new Set<Promise<void>>();
 
   constructor(
     private readonly prisma: PrismaService,
     @Inject(SHIFT_BACKUP_RUNNER) private readonly shiftBackupRunner: ShiftBackupRunner = runShiftBackup,
   ) {}
+
+  private tableCount(tx: TransactionClient): Promise<number> {
+    return readTableCount(tx);
+  }
+
+  /** Stock items that are out or at/below their reorder level, for administrators and cashiers. */
+  async getLowStock() {
+    const items = await this.prisma.inventoryItem.findMany({
+      where: { active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true, category: true, unit: true, quantityOnHand: true, reorderThreshold: true },
+    });
+    return items
+      .filter((item) => item.quantityOnHand.lte(0) || (item.reorderThreshold.gt(0) && item.quantityOnHand.lte(item.reorderThreshold)))
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        category: item.category,
+        unit: item.unit,
+        quantityOnHand: item.quantityOnHand.toString(),
+        reorderThreshold: item.reorderThreshold.toString(),
+        status: item.quantityOnHand.lte(0) ? 'OUT' as const : 'LOW' as const,
+      }))
+      .sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === 'OUT' ? -1 : 1));
+  }
+
+  /**
+   * Server time plus a warning when the computer clock looks wrong: records exist with a time
+   * later than "now", which happens when the Windows clock was moved backwards.
+   */
+  async getSystemStatus(now = new Date()) {
+    const [sale, shift] = await Promise.all([
+      this.prisma.sale.aggregate({ _max: { occurredAt: true } }),
+      this.prisma.shift.aggregate({ _max: { openedAt: true } }),
+    ]);
+    const latest = [sale._max.occurredAt, shift._max.openedAt]
+      .filter((value): value is Date => value instanceof Date)
+      .sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+    const clockBehindMinutes = latest ? Math.floor((latest.getTime() - now.getTime()) / 60_000) : 0;
+    return {
+      serverTime: now.toISOString(),
+      latestRecordAt: latest?.toISOString() ?? null,
+      clockWarning: clockBehindMinutes > 5,
+      clockBehindMinutes: Math.max(0, clockBehindMinutes),
+    };
+  }
 
   async getCatalog() {
     return this.prisma.product.findMany({
@@ -261,7 +311,7 @@ export class BusinessService {
       salesTotalMinor,
       ...(user.role === 'ADMIN'
         ? {
-            grossProfitMinor: missingCostCount === 0 ? salesTotalMinor - knownCostMinor : null,
+            grossProfitMinor: salesTotalMinor - knownCostMinor,
             salesWithMissingCost: missingCostCount,
           }
         : {}),
@@ -274,10 +324,12 @@ export class BusinessService {
     };
   }
 
-  async getShifts(user: AuthenticatedUser) {
+  async getShifts(user: AuthenticatedUser, limit = 300) {
     const shifts = await this.prisma.shift.findMany({
       where: user.role === 'ADMIN' ? {} : { openedBy: user.id },
       orderBy: { openedAt: 'desc' },
+      // The most recent shifts; older ones stay in the reports and the monthly Excel files.
+      take: Math.min(Math.max(1, limit), 2000),
       include: {
         openUser: { select: { id: true, username: true, displayName: true } },
         closeUser: { select: { id: true, username: true, displayName: true } },
@@ -315,7 +367,7 @@ export class BusinessService {
         salesTotalMinor,
         ...(user.role === 'ADMIN'
           ? {
-              grossProfitMinor: missingCostCount === 0 ? salesTotalMinor - knownCostMinor : null,
+              grossProfitMinor: salesTotalMinor - knownCostMinor,
               salesWithMissingCost: missingCostCount,
             }
           : {}),
@@ -368,9 +420,7 @@ export class BusinessService {
       saleIds: saleIds.map(({ id }) => id),
       grossRevenueMinor,
       ...(expenses ? { expensesCount: expenses._count._all, expensesMinor: expenses._sum.amountMinor ?? 0 } : {}),
-      grossProfitMinor: user.role === 'ADMIN' && missingCostCount === 0
-        ? grossRevenueMinor - knownCostMinor
-        : null,
+      grossProfitMinor: user.role === 'ADMIN' ? grossRevenueMinor - knownCostMinor : null,
       salesWithMissingCost: user.role === 'ADMIN' ? missingCostCount : null,
     };
   }
@@ -523,11 +573,11 @@ export class BusinessService {
       grossRevenueMinor,
       ...(user.role === 'ADMIN'
         ? {
-            grossProfitMinor: missingCostCount === 0 ? grossRevenueMinor - knownCostMinor : null,
-            grossMarginPercent: missingCostCount === 0 && grossRevenueMinor > 0
+            grossProfitMinor: grossRevenueMinor - knownCostMinor,
+            grossMarginPercent: grossRevenueMinor > 0
               ? Number((((grossRevenueMinor - knownCostMinor) / grossRevenueMinor) * 100).toFixed(2))
               : null,
-            knownCostMinor: missingCostCount === 0 ? knownCostMinor : null,
+            knownCostMinor,
             salesWithMissingCost: missingCostCount,
           }
         : {}),
@@ -538,11 +588,8 @@ export class BusinessService {
         salesMinor: group._sum.lineTotalMinor ?? 0,
         ...(user.role === 'ADMIN'
           ? {
-              grossProfitMinor: group._count.lineCostMinor !== group._count._all
-                ? null
-                : (group._sum.lineTotalMinor ?? 0) - toMoneyMinor(group._sum.lineCostMinor ?? new Prisma.Decimal(0)),
-              grossMarginPercent: group._count.lineCostMinor !== group._count._all
-                || !group._sum.lineTotalMinor
+              grossProfitMinor: (group._sum.lineTotalMinor ?? 0) - toMoneyMinor(group._sum.lineCostMinor ?? new Prisma.Decimal(0)),
+              grossMarginPercent: !group._sum.lineTotalMinor
                 ? null
                 : Number((((group._sum.lineTotalMinor - toMoneyMinor(group._sum.lineCostMinor ?? new Prisma.Decimal(0)))
                   / group._sum.lineTotalMinor) * 100).toFixed(2)),
@@ -700,14 +747,40 @@ export class BusinessService {
         inventoryItemId,
         quantity,
       }));
+      // Options keep their identity when edited (open bills and carts refer to them).
+      const previousOptions = previous?.options ?? [];
+      const keptOptions = body.options.map((option) => {
+        const match = previousOptions.find((candidate) => candidate.id === option.id)
+          ?? previousOptions.find((candidate) => candidate.name.trim().toLocaleLowerCase() === option.name.trim().toLocaleLowerCase());
+        return { ...option, existingId: match?.id };
+      });
+      const keptIds = new Set(keptOptions.map((option) => option.existingId).filter((value): value is string => Boolean(value)));
+      if (id) {
+        await tx.productOption.deleteMany({ where: { productId: id, id: { notIn: [...keptIds] } } });
+        // Rename in two steps so swapping two option names cannot hit the unique (product, name) index.
+        for (const option of keptOptions) {
+          if (option.existingId) {
+            await tx.productOption.update({ where: { id: option.existingId }, data: { name: `__renaming__${option.existingId}` } });
+          }
+        }
+        for (const option of keptOptions) {
+          if (option.existingId) {
+            await tx.productOption.update({
+              where: { id: option.existingId },
+              data: { name: option.name, priceAdjustmentMinor: option.priceAdjustmentMinor, active: true },
+            });
+          }
+        }
+      }
       const saved = id
         ? await tx.product.update({
             where: { id },
             data: {
               ...baseData,
               options: {
-                deleteMany: {},
-                create: body.options.map(({ name, priceAdjustmentMinor }) => ({ name, priceAdjustmentMinor })),
+                create: keptOptions
+                  .filter((option) => !option.existingId)
+                  .map(({ name, priceAdjustmentMinor }) => ({ name, priceAdjustmentMinor })),
               },
               recipe: {
                 deleteMany: {},
@@ -898,12 +971,15 @@ export class BusinessService {
           ...(body.category !== undefined ? { category: body.category || null } : {}),
           ...(body.notes !== undefined ? { notes: body.notes || null } : {}),
           ...(body.reorderThreshold !== undefined ? { reorderThreshold: new Prisma.Decimal(body.reorderThreshold) } : {}),
+          ...(body.unitCostMinor !== undefined
+            ? { averageUnitCostMinor: body.unitCostMinor === null ? null : new Prisma.Decimal(body.unitCostMinor) }
+            : {}),
           ...(body.active !== undefined ? { active: body.active } : {}),
         },
       });
       await this.audit(tx, user.id, 'INVENTORY_ITEM_UPDATED', 'InventoryItem', id, {
-        previous: { name: previous.name, category: previous.category, notes: previous.notes, reorderThreshold: previous.reorderThreshold.toString(), active: previous.active },
-        current: { name: item.name, category: item.category, notes: item.notes, reorderThreshold: item.reorderThreshold.toString(), active: item.active },
+        previous: { name: previous.name, category: previous.category, notes: previous.notes, reorderThreshold: previous.reorderThreshold.toString(), unitCostMinor: previous.averageUnitCostMinor?.toString() ?? null, active: previous.active },
+        current: { name: item.name, category: item.category, notes: item.notes, reorderThreshold: item.reorderThreshold.toString(), unitCostMinor: item.averageUnitCostMinor?.toString() ?? null, active: item.active },
       });
       return item;
     });
@@ -1169,30 +1245,92 @@ export class BusinessService {
     });
   }
 
+  /** Validates purchase lines and converts them to the inventory base unit. */
+  private async preparePurchaseLines(tx: TransactionClient, lines: Array<{ inventoryItemId: string; unitId?: string; quantity: string; unitCostMinor: number }>) {
+    return Promise.all(lines.map(async (line) => {
+      const item = await tx.inventoryItem.findUnique({
+        where: { id: line.inventoryItemId },
+        include: { units: true },
+      });
+      if (!item?.active) throw new BadRequestException('A purchase references an unavailable inventory item');
+      const unit = line.unitId
+        ? item.units.find((candidate) => candidate.id === line.unitId)
+        : item.units.find((candidate) => candidate.name === item.unit);
+      if (!unit) throw new BadRequestException(`A purchase unit for ${item.name} is unavailable`);
+      return {
+        inventoryItemId: item.id,
+        quantity: quantityDecimal(line.quantity),
+        unitNameSnapshot: unit.name,
+        unitCostMinor: new Prisma.Decimal(line.unitCostMinor),
+        baseQuantity: toBaseQuantity(line.quantity, unit.factorToBase),
+        baseUnitCostMinor: new Prisma.Decimal(line.unitCostMinor).div(unit.factorToBase),
+      };
+    }));
+  }
+
+  /** Locks inventory rows in a fixed order so concurrent sales and purchases cannot lose updates. */
+  private async lockInventoryItems(tx: TransactionClient, ids: string[]) {
+    for (const id of [...new Set(ids)].sort()) {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "InventoryItem" WHERE "id" = ${id}::uuid FOR UPDATE`);
+    }
+  }
+
+  /** Adds received stock and updates the weighted-average unit cost. */
+  private async applyPurchaseLine(tx: TransactionClient, line: { inventoryItemId: string; baseQuantity: Prisma.Decimal; baseUnitCostMinor: Prisma.Decimal }) {
+    const item = await tx.inventoryItem.findUnique({ where: { id: line.inventoryItemId } });
+    if (!item) throw new NotFoundException('Inventory item was not found');
+    const oldQuantity = item.quantityOnHand;
+    const newQuantity = oldQuantity.plus(line.baseQuantity);
+    const nextAverage = oldQuantity.gt(0) && item.averageUnitCostMinor && newQuantity.gt(0)
+      ? oldQuantity.mul(item.averageUnitCostMinor).plus(line.baseQuantity.mul(line.baseUnitCostMinor)).div(newQuantity)
+      : line.baseUnitCostMinor;
+    await tx.inventoryItem.update({
+      where: { id: item.id },
+      data: { quantityOnHand: { increment: line.baseQuantity }, averageUnitCostMinor: nextAverage },
+    });
+  }
+
+  /** Takes a previously received line back out (used when a purchase is edited). */
+  private async reversePurchaseLine(tx: TransactionClient, line: { inventoryItemId: string; baseQuantity: Prisma.Decimal; baseUnitCostMinor: Prisma.Decimal }) {
+    const item = await tx.inventoryItem.findUnique({ where: { id: line.inventoryItemId } });
+    if (!item) return;
+    const remaining = item.quantityOnHand.minus(line.baseQuantity);
+    let average = item.averageUnitCostMinor;
+    if (average && remaining.gt(0) && item.quantityOnHand.gt(0)) {
+      const value = item.quantityOnHand.mul(average).minus(line.baseQuantity.mul(line.baseUnitCostMinor));
+      // When stock was already used the old average cannot be recovered exactly; keep it then.
+      if (value.gt(0)) average = value.div(remaining);
+    }
+    await tx.inventoryItem.update({
+      where: { id: item.id },
+      data: { quantityOnHand: { decrement: line.baseQuantity }, averageUnitCostMinor: average },
+    });
+  }
+
+  private async writePurchaseMovements(tx: TransactionClient, user: AuthenticatedUser, purchase: { id: string; receivedAt: Date; lines: Array<{ inventoryItemId: string; baseQuantity: Prisma.Decimal; baseUnitCostMinor: Prisma.Decimal }> }, supplierName: string) {
+    for (const line of purchase.lines) {
+      await tx.stockMovement.create({
+        data: {
+          inventoryItemId: line.inventoryItemId,
+          quantityDelta: line.baseQuantity,
+          unitCostMinor: line.baseUnitCostMinor,
+          source: 'PURCHASE',
+          sourceId: purchase.id,
+          reason: supplierName,
+          createdBy: user.id,
+          occurredAt: purchase.receivedAt,
+        },
+      });
+    }
+  }
+
   async receivePurchase(user: AuthenticatedUser, rawBody: unknown) {
     const body = purchaseReceiptSchema.parse(rawBody);
     return this.prisma.$transaction(async (tx) => {
       const supplier = await tx.supplier.findUnique({ where: { id: body.supplierId } });
       if (!supplier?.active) throw new BadRequestException('Selected supplier is unavailable');
-      const lines = await Promise.all(body.lines.map(async (line) => {
-        const item = await tx.inventoryItem.findUnique({
-          where: { id: line.inventoryItemId },
-          include: { units: true },
-        });
-        if (!item?.active) throw new BadRequestException('A purchase references an unavailable inventory item');
-        const unit = line.unitId
-          ? item.units.find((candidate) => candidate.id === line.unitId)
-          : item.units.find((candidate) => candidate.name === item.unit);
-        if (!unit) throw new BadRequestException(`A purchase unit for ${item.name} is unavailable`);
-        return {
-          inventoryItemId: item.id,
-          quantity: quantityDecimal(line.quantity),
-          unitNameSnapshot: unit.name,
-          unitCostMinor: new Prisma.Decimal(line.unitCostMinor),
-          baseQuantity: toBaseQuantity(line.quantity, unit.factorToBase),
-          baseUnitCostMinor: new Prisma.Decimal(line.unitCostMinor).div(unit.factorToBase),
-        };
-      }));
+      const lines = await this.preparePurchaseLines(tx, body.lines);
+      await this.lockInventoryItems(tx, lines.map((line) => line.inventoryItemId));
       const purchase = await tx.purchase.create({
         data: {
           supplierId: supplier.id,
@@ -1206,43 +1344,64 @@ export class BusinessService {
         },
         include: { lines: true },
       });
-
-      for (const line of purchase.lines) {
-        const item = await tx.inventoryItem.findUnique({ where: { id: line.inventoryItemId } });
-        if (!item) throw new NotFoundException('Inventory item was not found');
-        const oldQuantity = item.quantityOnHand;
-        const newQuantity = oldQuantity.plus(line.baseQuantity);
-        const receivedCost = line.baseUnitCostMinor;
-        const nextAverage = oldQuantity.gt(0) && item.averageUnitCostMinor
-          ? oldQuantity
-              .mul(item.averageUnitCostMinor)
-              .plus(line.baseQuantity.mul(receivedCost))
-              .div(newQuantity)
-          : receivedCost;
-        await tx.inventoryItem.update({
-          where: { id: item.id },
-          data: {
-            quantityOnHand: newQuantity,
-            averageUnitCostMinor: nextAverage,
-          },
-        });
-        await tx.stockMovement.create({
-          data: {
-            inventoryItemId: item.id,
-            quantityDelta: line.baseQuantity,
-            unitCostMinor: receivedCost,
-            source: 'PURCHASE',
-            sourceId: purchase.id,
-            reason: supplier.name,
-            createdBy: user.id,
-            occurredAt: purchase.receivedAt,
-          },
-        });
-      }
+      for (const line of purchase.lines) await this.applyPurchaseLine(tx, line);
+      await this.writePurchaseMovements(tx, user, purchase, supplier.name);
       await this.audit(tx, user.id, 'PURCHASE_RECEIVED', 'Purchase', purchase.id, {
         supplier: supplier.name,
         lineCount: purchase.lines.length,
       });
+      return purchase;
+    });
+  }
+
+  /**
+   * Corrects a recorded purchase (supplier, date, reference, quantities or prices). The old lines
+   * are taken back out of stock, the new lines are received, and the purchase's stock movements
+   * are rewritten so reports use the corrected figures. The audit log keeps both versions.
+   */
+  async updatePurchase(user: AuthenticatedUser, id: string, rawBody: unknown) {
+    const body = purchaseReceiptSchema.parse(rawBody);
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Purchase" WHERE "id" = ${id}::uuid FOR UPDATE`);
+      const previous = await tx.purchase.findUnique({ where: { id }, include: { lines: true, supplier: true } });
+      if (!previous) throw new NotFoundException('Purchase was not found');
+      const supplier = body.supplierId === previous.supplierId
+        ? previous.supplier
+        : await tx.supplier.findUnique({ where: { id: body.supplierId } });
+      if (!supplier || (!supplier.active && supplier.id !== previous.supplierId)) {
+        throw new BadRequestException('Selected supplier is unavailable');
+      }
+      const lines = await this.preparePurchaseLines(tx, body.lines);
+      await this.lockInventoryItems(tx, [...previous.lines.map((line) => line.inventoryItemId), ...lines.map((line) => line.inventoryItemId)]);
+      for (const line of previous.lines) await this.reversePurchaseLine(tx, line);
+      await tx.stockMovement.deleteMany({ where: { source: 'PURCHASE', sourceId: id } });
+      await tx.purchaseLine.deleteMany({ where: { purchaseId: id } });
+      const purchase = await tx.purchase.update({
+        where: { id },
+        data: {
+          supplierId: supplier.id,
+          reference: body.reference || null,
+          notes: body.notes || null,
+          receivedAt: new Date(body.receivedAt),
+          lines: { create: lines },
+        },
+        include: { lines: true },
+      });
+      for (const line of purchase.lines) await this.applyPurchaseLine(tx, line);
+      await this.writePurchaseMovements(tx, user, purchase, supplier.name);
+      const describe = (record: { supplierId: string; reference: string | null; notes: string | null; receivedAt: Date; lines: Array<{ inventoryItemId: string; quantity: Prisma.Decimal; unitNameSnapshot: string; unitCostMinor: Prisma.Decimal }> }) => ({
+        supplierId: record.supplierId,
+        reference: record.reference,
+        notes: record.notes,
+        receivedAt: record.receivedAt.toISOString(),
+        lines: record.lines.map((line) => ({
+          inventoryItemId: line.inventoryItemId,
+          quantity: line.quantity.toString(),
+          unit: line.unitNameSnapshot,
+          unitCostMinor: line.unitCostMinor.toString(),
+        })),
+      });
+      await this.audit(tx, user.id, 'PURCHASE_UPDATED', 'Purchase', id, { previous: describe(previous), current: describe(purchase) });
       return purchase;
     });
   }
@@ -1570,11 +1729,12 @@ export class BusinessService {
     status: 'SYNCED' | 'CONFLICT',
   ): Promise<void> {
     if (status !== 'SYNCED' || (event.type !== 'SHIFT_OPEN' && event.type !== 'SHIFT_CLOSE')) return;
-    try {
-      await this.shiftBackupRunner(event.type, event.payload.id);
-    } catch (error) {
+    // The backup runs in the background: opening or closing a shift never waits for it.
+    const running = this.shiftBackupRunner(event.type, event.payload.id).catch((error: unknown) => {
       console.error(`Automatic backup failed after ${event.type} for shift ${event.payload.id}:`, error);
-    }
+    });
+    this.pendingBackups.add(running);
+    void running.finally(() => this.pendingBackups.delete(running));
   }
 
   private async applySyncEvent(tx: TransactionClient, user: AuthenticatedUser, event: SyncEvent): Promise<number | undefined> {
@@ -1628,9 +1788,27 @@ export class BusinessService {
       }
       if (user.role !== 'CASHIER') throw new ConflictException('Only cashier accounts can complete sales');
       const shift = await tx.shift.findUnique({ where: { id: event.payload.shiftId } });
-      if (!shift || shift.closedAt || shift.openedBy !== user.id) {
+      const occurredAt = new Date(event.occurredAt);
+      // A sale belongs to the shift it was made in. It is still recorded if that shift was closed
+      // afterwards (for example a sale that was waiting on the device), but never after the close.
+      if (!shift || shift.openedBy !== user.id || (shift.closedAt && occurredAt > shift.closedAt)) {
         throw new ConflictException('The sale requires your currently open shift');
       }
+      const tableCount = await this.tableCount(tx);
+      const tableNumber = event.payload.tableNumber ?? null;
+      if (tableNumber !== null && tableNumber > tableCount) {
+        throw new BadRequestException(`Table ${tableNumber} does not exist`);
+      }
+      const heldOrderId = event.payload.heldOrderId ?? null;
+      if (heldOrderId) {
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "HeldOrder" WHERE "id" = ${heldOrderId}::uuid FOR UPDATE`);
+        const heldOrder = await tx.heldOrder.findUnique({ where: { id: heldOrderId } });
+        if (!heldOrder) throw new NotFoundException('The open bill was not found');
+        if (heldOrder.status !== 'OPEN') {
+          throw new ConflictException(heldOrder.status === 'PAID' ? 'This bill was already paid' : 'This bill was cancelled');
+        }
+      }
+      const priceDifferences: Array<{ productId: string; chargedMinor: number; currentMinor: number | null }> = [];
       const lines: Array<{
         productId: string;
         productNameSnapshot: string;
@@ -1650,24 +1828,24 @@ export class BusinessService {
         const product = await tx.product.findUnique({
           where: { id: input.productId },
           include: {
-            options: { where: { active: true } },
+            options: true,
             recipe: { include: { inventoryItem: true } },
             directInventoryItem: true,
           },
         });
-        if (!product?.active) throw new ConflictException('A product in this sale is no longer available');
+        // Products are never deleted, only deactivated; a sale of a product that was deactivated
+        // or repriced after it was rung up is still recorded at the price the customer paid.
+        if (!product) throw new ConflictException('A product in this sale was not found');
         const selectedOption = input.optionId
           ? product.options.find((option) => option.id === input.optionId)
           : undefined;
-        if (input.optionId && !selectedOption) {
-          throw new ConflictException(`An option for ${product.name} is no longer available`);
-        }
-        if (product.basePriceMinor === null) {
-          throw new ConflictException(`A price for ${product.name} has not been configured`);
-        }
-        const unitPriceMinor = product.basePriceMinor + (selectedOption?.priceAdjustmentMinor ?? 0);
-        if (unitPriceMinor < 0 || input.cachedUnitPriceMinor !== unitPriceMinor) {
-          throw new ConflictException(`The price for ${product.name} changed while the device was offline`);
+        const optionName = selectedOption?.name ?? (input.optionId ? input.optionName?.trim() || null : null);
+        const currentPriceMinor = product.basePriceMinor === null
+          ? null
+          : product.basePriceMinor + (selectedOption?.priceAdjustmentMinor ?? 0);
+        const unitPriceMinor = input.cachedUnitPriceMinor;
+        if (currentPriceMinor !== unitPriceMinor) {
+          priceDifferences.push({ productId: product.id, chargedMinor: unitPriceMinor, currentMinor: currentPriceMinor });
         }
         const lineTotalMinor = toMoneyMinor(new Prisma.Decimal(unitPriceMinor).mul(quantity));
         totalMinor += lineTotalMinor;
@@ -1713,7 +1891,7 @@ export class BusinessService {
         lines.push({
           productId: product.id,
           productNameSnapshot: product.name,
-          optionNameSnapshot: selectedOption?.name ?? null,
+          optionNameSnapshot: optionName,
           quantity,
           unitPriceMinor,
           lineTotalMinor,
@@ -1741,7 +1919,8 @@ export class BusinessService {
           orderType: event.payload.orderType,
           paymentMethod: event.payload.paymentMethod ?? null,
           customerName: event.payload.customerName,
-          occurredAt: new Date(event.occurredAt),
+          tableNumber,
+          occurredAt,
           totalMinor,
           costMinor: allCostsKnown ? totalCostMinor : null,
           shiftId: shift.id,
@@ -1768,12 +1947,21 @@ export class BusinessService {
           },
         });
       }
+      if (heldOrderId) {
+        await tx.heldOrder.update({
+          where: { id: heldOrderId },
+          data: { status: 'PAID', saleId: sale.id, closedAt: new Date(), closedBy: user.id, updatedBy: user.id },
+        });
+      }
       await this.audit(tx, user.id, 'SALE_COMPLETED', 'Sale', sale.id, {
         totalMinor,
         orderType: sale.orderType,
         paymentMethod: sale.paymentMethod,
         customerName: sale.customerName,
+        tableNumber,
+        heldOrderId,
         receiptNumber,
+        ...(priceDifferences.length ? { priceDifferences } : {}),
       });
       return receiptNumber;
     }

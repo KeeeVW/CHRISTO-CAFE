@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, Plus, ShoppingCart, Truck, X } from 'lucide-react';
+import { Eye, Pencil, Plus, ShoppingCart, Truck, X } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -47,7 +47,7 @@ type Purchase = {
   receivedAt: string;
   supplier: { id: string; name: string };
   user: { displayName: string };
-  lines: Array<{ id: string; quantity: string; unitNameSnapshot: string; unitCostMinor: string; inventoryItem: { name: string; unit: string } }>;
+  lines: Array<{ id: string; inventoryItemId: string; quantity: string; unitNameSnapshot: string; unitCostMinor: string; inventoryItem: { name: string; unit: string } }>;
   totalMinor: number;
 };
 type SupplierDetail = Supplier & { purchases: Purchase[] };
@@ -268,17 +268,43 @@ function SupplierForm({ supplier, onClose, onSaved }: { supplier: Supplier | nul
   );
 }
 
-type Line = { itemId: string; unitId: string; quantity: string; unitPrice: string };
+type Line = { itemId: string; unitId: string; quantity: string; unitPrice: string; unitName?: string };
 const emptyLine = (): Line => ({ itemId: '', unitId: '', quantity: '', unitPrice: '' });
 
-function PurchaseForm({ suppliers, supplierId, onClose, onSaved }: { suppliers: Supplier[]; supplierId: string; onClose: () => void; onSaved: () => void }) {
+function PurchaseForm({ suppliers, supplierId, purchase, onClose, onSaved }: {
+  suppliers: Supplier[];
+  supplierId: string;
+  /** When given, the form corrects this purchase instead of recording a new one. */
+  purchase?: Purchase;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const inventory = useQuery({ queryKey: businessQueryKeys.inventory, queryFn: () => api<StockItem[]>('/admin/inventory') });
   const items = inventory.data ?? [];
-  const [supplier, setSupplier] = useState(supplierId);
-  const [reference, setReference] = useState('');
-  const [receivedAt, setReceivedAt] = useState(toLocalInput(new Date().toISOString()));
-  const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<Line[]>([emptyLine()]);
+  const [supplier, setSupplier] = useState(purchase?.supplier.id ?? supplierId);
+  const [reference, setReference] = useState(purchase?.reference ?? '');
+  const [receivedAt, setReceivedAt] = useState(toLocalInput(purchase?.receivedAt ?? new Date().toISOString()));
+  const [notes, setNotes] = useState(purchase?.notes ?? '');
+  const [lines, setLines] = useState<Line[]>(() => purchase
+    ? purchase.lines.map((line) => ({
+        itemId: line.inventoryItemId,
+        unitId: '',
+        unitName: line.unitNameSnapshot,
+        quantity: quantityText(line.quantity).replace(/,/g, ''),
+        unitPrice: (Number(line.unitCostMinor) / 100).toFixed(2),
+      }))
+    : [emptyLine()]);
+  // Lines of a saved purchase name their unit; pick the matching unit once the stock items load.
+  useEffect(() => {
+    if (!items.length) return;
+    setLines((current) => current.map((line) => {
+      if (!line.unitName) return line;
+      const item = items.find((candidate) => candidate.id === line.itemId);
+      const unit = item && line.unitName !== item.unit ? item.units.find((candidate) => candidate.name === line.unitName) : undefined;
+      return { ...line, unitId: unit?.id ?? '', unitName: undefined };
+    }));
+  }, [items]);
+  const missingItems = purchase ? lines.filter((line) => line.itemId && !items.some((item) => item.id === line.itemId)).length : 0;
   const update = (index: number, patch: Partial<Line>) => setLines((current) => current.map((line, i) => (i === index ? { ...line, ...patch } : line)));
   const parsed = lines.map((line) => {
     const quantityOk = /^\d+(\.\d{1,3})?$/.test(line.quantity.trim()) && Number(line.quantity) > 0;
@@ -288,8 +314,8 @@ function PurchaseForm({ suppliers, supplierId, onClose, onSaved }: { suppliers: 
   const complete = parsed.every((row) => row.line.itemId && row.quantityOk && row.costMinor !== null);
   const total = parsed.reduce((sum, row) => sum + (row.totalMinor ?? 0), 0);
   const save = useMutation({
-    mutationFn: () => api('/admin/purchases', {
-      method: 'POST',
+    mutationFn: () => api(purchase ? `/admin/purchases/${purchase.id}` : '/admin/purchases', {
+      method: purchase ? 'PUT' : 'POST',
       body: JSON.stringify({
         supplierId: supplier,
         reference: reference.trim() || null,
@@ -305,14 +331,20 @@ function PurchaseForm({ suppliers, supplierId, onClose, onSaved }: { suppliers: 
     }),
     onSuccess: onSaved,
   });
-  const valid = Boolean(supplier) && complete && lines.length > 0;
+  const valid = Boolean(supplier) && complete && lines.length > 0 && !missingItems && !inventory.isLoading;
   return (
-    <Modal title="Record purchase" description="Receiving stock adds it to Inventory and updates the average unit cost. It is shown as a purchase, not an expense." onClose={onClose} size="xl"
+    <Modal
+      title={purchase ? 'Correct purchase' : 'Record purchase'}
+      description={purchase
+        ? 'Fix quantities, prices or items of this invoice. The stock and the average unit cost are recalculated as if the corrected invoice had been received; sales already made keep their cost.'
+        : 'Receiving stock adds it to Inventory and updates the average unit cost. It is shown as a purchase, not an expense.'}
+      onClose={onClose}
+      size="xl"
       footer={(
         <>
           <span className="me-auto text-sm">Invoice total: <strong>{money(total)}</strong></span>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button disabled={!valid || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Receive stock'}</Button>
+          <Button disabled={!valid || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : purchase ? 'Save correction' : 'Receive stock'}</Button>
         </>
       )}>
       <div className="space-y-4">
@@ -354,16 +386,17 @@ function PurchaseForm({ suppliers, supplierId, onClose, onSaved }: { suppliers: 
         </div>
         <Field label="Notes"><Textarea dir="auto" rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={500} /></Field>
         {!complete && lines.some((line) => line.itemId || line.quantity || line.unitPrice) && <p className="text-xs text-amber-800">Every line needs an item, a quantity above zero and a price per unit.</p>}
+        {missingItems > 0 && <p className="text-xs text-red-800">This purchase includes a stock item that was archived. Restore the item before correcting the purchase.</p>}
         {save.error && <ErrorMessage>{errorText(save.error)}</ErrorMessage>}
       </div>
     </Modal>
   );
 }
 
-function PurchaseTable({ purchases, hideSupplier = false }: { purchases: Purchase[]; hideSupplier?: boolean }) {
+function PurchaseTable({ purchases, hideSupplier = false, onEdit }: { purchases: Purchase[]; hideSupplier?: boolean; onEdit?: (purchase: Purchase) => void }) {
   return (
     <DataTable minWidth={hideSupplier ? 640 : 860}>
-      <thead><tr><th>Received</th>{!hideSupplier && <th>Supplier</th>}<th>Reference</th><th>Items</th><th className="text-end">Total</th><th>By</th></tr></thead>
+      <thead><tr><th>Received</th>{!hideSupplier && <th>Supplier</th>}<th>Reference</th><th>Items</th><th className="text-end">Total</th><th>By</th>{onEdit && <th><span className="sr-only">Actions</span></th>}</tr></thead>
       <tbody>
         {purchases.map((purchase) => {
           const items = purchase.lines.map((line) => `${line.inventoryItem.name} ${quantityText(line.quantity)} ${line.unitNameSnapshot}`).join(' · ');
@@ -375,6 +408,9 @@ function PurchaseTable({ purchases, hideSupplier = false }: { purchases: Purchas
               <td className="max-w-[320px]"><bdi className="block truncate text-xs" title={items}>{items}</bdi></td>
               <td className="whitespace-nowrap text-end font-semibold">{money(purchase.totalMinor)}</td>
               <td>{purchase.user.displayName}</td>
+              {onEdit && (
+                <td><Button size="sm" variant="ghost" aria-label="Correct purchase" onClick={() => onEdit(purchase)}><Pencil size={14} /> Edit</Button></td>
+              )}
             </tr>
           );
         })}
@@ -384,6 +420,8 @@ function PurchaseTable({ purchases, hideSupplier = false }: { purchases: Purchas
 }
 
 function PurchaseList({ suppliers }: { suppliers: Supplier[] }) {
+  const client = useQueryClient();
+  const [editing, setEditing] = useState<Purchase | null>(null);
   const [supplierId, setSupplierId] = useState('');
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
@@ -414,9 +452,18 @@ function PurchaseList({ suppliers }: { suppliers: Supplier[] }) {
       {purchases.error && <div className="mb-3"><ErrorMessage>{errorText(purchases.error)}</ErrorMessage></div>}
       <Card className="overflow-hidden">
         {!purchases.data && purchases.isLoading ? <Spinner label="Loading purchases…" /> : rows.length
-          ? <PurchaseTable purchases={rows} />
+          ? <PurchaseTable purchases={rows} onEdit={setEditing} />
           : <div className="p-5"><EmptyState title="No purchases found" detail="Record a purchase when a supplier delivers stock." /></div>}
       </Card>
+      {editing && (
+        <PurchaseForm
+          suppliers={suppliers}
+          supplierId={editing.supplier.id}
+          purchase={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); void refreshBusinessData(client, ['purchase', 'supplier']); }}
+        />
+      )}
     </section>
   );
 }

@@ -1,7 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
-import { registerSW } from 'virtual:pwa-register';
 import { AuthProvider } from './auth/auth-context';
 import { App } from './app';
 import { initializeReceiptPrintMode } from './lib/receipt-print-mode';
@@ -23,27 +22,32 @@ if (printMode.cleanedSearch !== window.location.search) {
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    // Queries and mutations always run: the server is on this computer, and query
-    // functions fall back to locally saved data when it cannot be reached.
-    // The default 'online' mode would pause them whenever the internet is off.
+    // Queries and mutations always run: the server is on this computer, so internet access
+    // does not matter. The default 'online' mode would pause them whenever the internet is off.
     queries: { staleTime: 15_000, retry: 1, refetchOnWindowFocus: true, networkMode: 'always' },
     mutations: { networkMode: 'always' },
   },
 });
 
 // "Online" means the local CHRISTO CAFE server answers, not internet access.
-// Reconnecting to it refetches data that was loaded from the offline cache.
+// Reconnecting to it refetches the screens that could not load.
 onlineManager.setEventListener((setOnline) => {
   setOnline(isServerReachable());
   return subscribeServerReachable(setOnline);
 });
 startConnectivityMonitor();
 
-if ('storage' in navigator && 'persist' in navigator.storage) {
-  void navigator.storage.persist();
-}
 
-registerSW({ immediate: true });
+// Earlier versions installed a service worker that kept the app and unsent sales in the browser.
+// Everything is now saved directly on the server, so any old worker and its caches are removed.
+if ('serviceWorker' in navigator) {
+  void navigator.serviceWorker.getRegistrations()
+    .then((registrations) => Promise.all(registrations.map((registration) => registration.unregister())))
+    .catch(() => undefined);
+}
+if ('caches' in window) {
+  void caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))).catch(() => undefined);
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -5,12 +5,13 @@
  * Costed revenue     = revenue of sale lines that carry a recorded cost (lineCostMinor > 0, taken from
  *                      the product's recipe or direct stock item at the time of sale).
  * Uncosted revenue   = revenue − costed revenue (product had no recipe/stock link, or its stock had no
- *                      purchase price yet). Its cost is unknown, so it is NOT counted as profit.
- * Cost of goods sold = recorded cost of the costed lines.
- * Gross profit       = costed revenue − cost of goods sold (profit is only claimed where cost is known).
- * Gross margin       = gross profit ÷ costed revenue.
+ *                      purchase price yet). Informational only.
+ * Cost of goods sold = recorded cost of the costed lines (a line without a recorded cost costs 0).
+ * Gross profit       = revenue − cost of goods sold. Every sale counts at the price it was sold for,
+ *                      whether or not the product has a cost (owner's rule, V3).
+ * Gross margin       = gross profit ÷ revenue.
  * Operating expenses = recorded expenses (not deleted) in the period / linked to the shift.
- * Net operating      = gross profit − operating expenses. Conservative while costs are incomplete.
+ * Net operating      = gross profit − operating expenses.
  * Stock purchases    = supplier purchases + manual stock-in with a price. Shown separately and NEVER
  *                      subtracted from profit: stock cost reaches profit through cost of goods sold
  *                      when it is sold, so subtracting purchases too would count it twice.
@@ -46,7 +47,7 @@ export function percentOf(part: number, whole: number): number | null {
 
 export function summarizeFinance(input: FinanceInput): FinanceSummary {
   const uncostedRevenueMinor = Math.max(0, input.revenueMinor - input.costedRevenueMinor);
-  const grossProfitMinor = input.costedRevenueMinor - input.cogsMinor;
+  const grossProfitMinor = input.revenueMinor - input.cogsMinor;
   return {
     ...input,
     averageOrderMinor: input.salesCount > 0 ? Math.round(input.revenueMinor / input.salesCount) : 0,
@@ -54,7 +55,7 @@ export function summarizeFinance(input: FinanceInput): FinanceSummary {
     costComplete: uncostedRevenueMinor === 0,
     costCoveragePercent: percentOf(input.costedRevenueMinor, input.revenueMinor),
     grossProfitMinor,
-    grossMarginPercent: percentOf(grossProfitMinor, input.costedRevenueMinor),
+    grossMarginPercent: percentOf(grossProfitMinor, input.revenueMinor),
     netOperatingMinor: grossProfitMinor - input.expensesMinor,
     expenseToSalesPercent: percentOf(input.expensesMinor, input.revenueMinor),
   };

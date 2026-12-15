@@ -6,7 +6,7 @@ or internet dependency at runtime.
 
 ```
  Browser  http://localhost:5800
-   │  (React PWA; IndexedDB offline store; service worker app-shell cache)
+   │  (React web app; every write goes straight to the API)
    ▼
  Web server  127.0.0.1:5800      apps/api/scripts/Serve-ChristoCafeWeb.cjs (Node)
    │  serves apps/web/dist, SPA fallback, security headers
@@ -25,7 +25,7 @@ or internet dependency at runtime.
 | --- | --- |
 | `packages/contracts` | Shared zod schemas (request validation for API and web), Cairo business-day helpers. |
 | `apps/api` | NestJS API, Prisma schema + migrations (`prisma/`), backup runner, the production web server script. |
-| `apps/web` | React 19 + Vite 7 PWA (TanStack Query, Dexie/IndexedDB, vite-plugin-pwa). |
+| `apps/web` | React 19 + Vite 7 (TanStack Query). Dexie is kept only to send a leftover pre-V3 offline queue once. |
 
 ## Runtime processes
 
@@ -97,7 +97,7 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
   `ADMIN` vs `CASHIER`. Deactivating a user deletes their sessions; the last active
   administrator cannot be deactivated.
 
-## Web app and offline behaviour
+## Web app behaviour
 
 - All API calls are same-origin `/api/...` with cookies.
 - **Connectivity** (`src/lib/connectivity.ts`) is measured against the local server
@@ -105,19 +105,26 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
   re-checked every 30 s (5 s while unreachable) and on focus/online events. TanStack
   Query uses `networkMode: 'always'` so a missing internet connection never pauses
   requests to the local server.
-- Sales and shift open/close are written to IndexedDB first and sent through
-  `/api/sync` (idempotent; the server keeps `SyncReceipt`s). If the server is
-  unreachable they stay queued with provisional receipt numbers and sync automatically
-  when it is back.
-- Offline sign-in: after a successful online sign-in the browser keeps a PBKDF2-derived
-  credential verifier for that account, so the same user can sign in while the server
-  is down.
+- Sales and shift open/close are sent to `/api/sync` (idempotent by event id; the
+  server keeps `SyncReceipt`s) and the screen waits for the answer: the receipt number
+  always comes from the server. If the server is down the cashier sees a red banner and
+  nothing is sold. A retry of the same sale reuses its event id, so it is never counted
+  twice. (V3 removed the IndexedDB outbox, offline sign-in and the service worker; a
+  leftover pre-V3 queue is sent once at cashier sign-in, then deleted.)
+- Open bills (`HeldOrder`): a cashier keeps an unpaid order under a name and/or table
+  (`AppSetting tableCount`, set by the admin), reopens it later and pays it; payment
+  marks it `PAID` in the same transaction as the sale.
+- Drawer: `GET /shifts/current/summary` returns `cash` (opening cash, cash/InstaPay
+  sales, drawer expenses, expected drawer before and after expenses).
+- Admin sessions expire after `ADMIN_IDLE_MINUTES` (default 10) without requests
+  (`Session.lastSeenAt`); the browser also signs out after 10 minutes without input.
+- `GET /system/status` warns when the newest sale/shift is later than the server clock
+  (Windows clock moved back).
 - **Language:** `src/lib/i18n.ts` uses the English text as the key. Administrators get
   English (`dir="ltr"`); cashiers get Egyptian Arabic (`lang="ar-EG" dir="rtl"`). Known
   server error messages are translated by `tError`; a test checks that every `t('…')`
   string on cashier screens has a translation.
-- The service worker (Workbox precache) lets the app shell load even with the server
-  stopped. IndexedDB and the service worker are per origin: use `http://localhost:5800`.
+- `public/sw.js` only removes the pre-V3 service worker and its caches.
 
 ## Data and backups
 
@@ -127,9 +134,13 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
 - Sales are immutable. Historical returns are separate records (read-only since V2).
 - Expenses are soft-deleted (`deletedAt`, `deletedBy`, `deleteReason`) and audited;
   deleted expenses are excluded from totals. Supplier purchases are stock, not expenses.
-- Backups (`scripts/Backup-ChristoCafe.ps1`): custom-format `pg_dump`, CSV per table,
-  Excel workbook, `manifest.json` with SHA-256 and row counts. Triggered daily by the
-  scheduled task, at every shift opening by the API, and manually.
+- Backups (`scripts/Backup-ChristoCafe.ps1`): `Database\<run>\christo-cafe.dump`
+  (custom-format `pg_dump`) with `manifest.json` (SHA-256 and row counts), and
+  `Excel\CHRISTO-CAFE-YYYY-MM.xlsx` for the previous and current business month
+  (`apps/api/src/reports/monthly-workbook.ts`, run through `dist/reports/backup-cli.js`;
+  also downloadable from Reports). Database copies: all from the last 14 days, then one
+  per day up to 6 months, then one per month. Triggered daily by the scheduled task, at
+  every shift opening by the API, and manually.
   `Verify-ChristoCafeBackup.ps1` restores into a temporary database and compares row
   counts.
 
@@ -138,8 +149,8 @@ zod. Key values: `DATABASE_URL`, `API_HOST=127.0.0.1`, `API_PORT=3100`,
 | Suite | Command | Scope |
 | --- | --- | --- |
 | API unit (Jest) | `pnpm --filter @christo-cafe/api test` | auth service, business rules, finance formulas, returns removal |
-| API end-to-end (Jest + supertest) | `pnpm test:e2e` | real NestJS app against `christo_cafe_test`, incl. V2 expenses, inventory, purchases, analytics, permissions |
-| Web unit (Vitest + jsdom) | `pnpm --filter @christo-cafe/web test` | connectivity, offline merge, pages, CSV export, Arabic coverage, business-day ranges |
+| API end-to-end (Jest + supertest) | `pnpm test:e2e` | real NestJS app against `christo_cafe_test`, incl. V2 expenses, inventory, purchases, analytics, permissions; V3 tables, open bills, drawer, monthly Excel, idle logout |
+| Web unit (Vitest + jsdom) | `pnpm --filter @christo-cafe/web test` | connectivity, sale submission, open bills, pages, CSV export, Arabic coverage, business-day ranges |
 
 ## Standalone package
 

@@ -62,13 +62,50 @@ function lineMetrics(row: LineRow | undefined) {
 }
 
 function withProfit<T extends { revenueMinor: number; costedRevenueMinor: number; cogsMinor: number }>(row: T) {
-  const grossProfitMinor = row.costedRevenueMinor - row.cogsMinor;
+  // Every sale counts at its sold price; a line without a recorded cost costs 0.
+  const grossProfitMinor: number | null = row.revenueMinor - row.cogsMinor;
   return {
     ...row,
     uncostedRevenueMinor: row.revenueMinor - row.costedRevenueMinor,
     costComplete: row.revenueMinor === row.costedRevenueMinor,
-    grossProfitMinor: row.costedRevenueMinor > 0 ? grossProfitMinor : null,
-    grossMarginPercent: percentOf(grossProfitMinor, row.costedRevenueMinor),
+    grossProfitMinor,
+    grossMarginPercent: percentOf(grossProfitMinor, row.revenueMinor),
+  };
+}
+
+/**
+ * What should be in the drawer and in InstaPay at the end of a shift.
+ * Cash: opening cash + cash sales, then minus expenses paid in cash from the drawer.
+ * InstaPay: InstaPay sales minus expenses paid by InstaPay. Expenses without a payment method
+ * are not taken from the drawer (for example an administrator paying a bill personally).
+ */
+export function drawerReconciliation(
+  openingCashMinor: number,
+  payments: Array<{ paymentMethod: string | null; _sum: { totalMinor: number | null } }>,
+  expenses: Array<{ paymentMethod: string | null; amountMinor: number }>,
+) {
+  const sales = (method: string | null) => payments
+    .filter((row) => row.paymentMethod === method)
+    .reduce((sum, row) => sum + (row._sum.totalMinor ?? 0), 0);
+  const spent = (method: string | null) => expenses
+    .filter((expense) => expense.paymentMethod === method)
+    .reduce((sum, expense) => sum + expense.amountMinor, 0);
+  const cashSalesMinor = sales('CASH');
+  const instapaySalesMinor = sales('INSTAPAY');
+  const cashExpensesMinor = spent('CASH');
+  const instapayExpensesMinor = spent('INSTAPAY');
+  const expectedCashBeforeExpensesMinor = openingCashMinor + cashSalesMinor;
+  return {
+    openingCashMinor,
+    cashSalesMinor,
+    instapaySalesMinor,
+    unspecifiedSalesMinor: sales(null),
+    cashExpensesMinor,
+    instapayExpensesMinor,
+    otherExpensesMinor: spent(null),
+    expectedCashBeforeExpensesMinor,
+    expectedCashAfterExpensesMinor: expectedCashBeforeExpensesMinor - cashExpensesMinor,
+    expectedInstapayMinor: instapaySalesMinor - instapayExpensesMinor,
   };
 }
 
@@ -292,7 +329,7 @@ export class AnalyticsService {
         date: row.date,
         ...metrics,
         averageOrderMinor: metrics.orders ? Math.round(metrics.revenueMinor / metrics.orders) : 0,
-        grossProfitMinor: metrics.costedRevenueMinor - metrics.cogsMinor,
+        grossProfitMinor: metrics.revenueMinor - metrics.cogsMinor,
         expensesMinor: dayExpenseMap.get(row.date) ?? 0,
       };
     });
@@ -426,14 +463,8 @@ export class AnalyticsService {
       const other = leader === morning ? night : morning;
       out.push({ tone: 'neutral', text: `${leader.type === 'MORNING' ? 'Morning' : 'Night'} shifts average ${egp(leader.averageRevenuePerShiftMinor)} per shift, against ${egp(other.averageRevenuePerShiftMinor)} for ${other.type === 'MORNING' ? 'morning' : 'night'} shifts.` });
     }
-    if (!summary.costComplete) {
-      out.push({
-        tone: 'warning',
-        text: `${egp(summary.uncostedRevenueMinor)} of sales (${percentOf(summary.uncostedRevenueMinor, summary.revenueMinor)}%) came from ${report.rankings.missingCostProducts.length} product(s) without cost data, so that revenue is not counted as profit. Add recipes or stock links with purchase prices to measure it.`,
-      });
-    }
-    if (summary.grossMarginPercent !== null && summary.costedRevenueMinor > 0) {
-      out.push({ tone: summary.grossMarginPercent >= 50 ? 'positive' : 'neutral', text: `Gross margin on costed sales is ${summary.grossMarginPercent}%.` });
+    if (summary.grossMarginPercent !== null && summary.revenueMinor > 0) {
+      out.push({ tone: summary.grossMarginPercent >= 50 ? 'positive' : 'neutral', text: `Gross margin is ${summary.grossMarginPercent}%.` });
     }
     for (const product of report.rankings.lowMargin.slice(0, 3)) {
       out.push({ tone: 'warning', text: `${product.name} has a low margin of ${product.grossMarginPercent}%; review its price or recipe cost.` });
@@ -446,7 +477,7 @@ export class AnalyticsService {
       const topExpense = report.expensesByCategory[0];
       if (topExpense) out.push({ tone: 'neutral', text: `${topExpense.name} is the largest expense category at ${egp(topExpense.amountMinor)} (${topExpense.sharePercent}% of expenses).` });
     }
-    if (summary.netOperatingMinor < 0 && summary.costComplete) {
+    if (summary.netOperatingMinor < 0) {
       out.push({ tone: 'warning', text: `Expenses exceeded gross profit by ${egp(-summary.netOperatingMinor)} in this period.` });
     }
     if (report.rankings.unsoldProductCount > 0) {
@@ -487,13 +518,11 @@ export class AnalyticsService {
         orderBy: { occurredAt: 'asc' },
         include: { lines: true, user: { select: { displayName: true } } },
       }),
-      isAdmin
-        ? this.prisma.expense.findMany({
-            where: { shiftId, deletedAt: null },
-            orderBy: { occurredAt: 'asc' },
-            include: { category: { select: { name: true } }, user: { select: { displayName: true } } },
-          })
-        : Promise.resolve([]),
+      this.prisma.expense.findMany({
+        where: { shiftId, deletedAt: null },
+        orderBy: { occurredAt: 'asc' },
+        include: { category: { select: { name: true } }, user: { select: { displayName: true } } },
+      }),
       isAdmin
         ? this.prisma.stockMovement.findMany({
             where: { source: { in: ['PURCHASE', 'STOCK_IN'] }, occurredAt: { gte: window.from, lte: window.to } },
@@ -552,6 +581,8 @@ export class AnalyticsService {
     ].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
 
     const type = shiftTypeOf({ username: shift.openUser.username, shiftName: shift.shiftName, openedAt: shift.openedAt });
+    const cash = drawerReconciliation(shift.openingCashMinor, payments, expenses);
+    const openBills = shift.closedAt ? 0 : await this.prisma.heldOrder.count({ where: { status: 'OPEN' } });
     const base = {
       id: shift.id,
       shiftNumber: shift.shiftNumber,
@@ -563,6 +594,17 @@ export class AnalyticsService {
       cashier: shift.openUser,
       closedBy: shift.closeUser,
       payments: payments.map((row) => ({ method: row.paymentMethod ?? 'UNSPECIFIED', orders: row._count._all, revenueMinor: row._sum.totalMinor ?? 0 })),
+      cash,
+      openBills,
+      expenses: expenses.map((expense) => ({
+        id: expense.id,
+        occurredAt: expense.occurredAt,
+        description: expense.description,
+        category: expense.category?.name ?? null,
+        paymentMethod: expense.paymentMethod,
+        amountMinor: expense.amountMinor,
+        recordedBy: expense.user.displayName,
+      })),
       topProducts: topProducts.map((row) => ({ productId: row.productId, name: row.productNameSnapshot, quantity: Number(row._sum.quantity ?? 0), revenueMinor: row._sum.lineTotalMinor ?? 0 })),
       receipts: sales.map((sale) => ({
         id: sale.id,
@@ -571,6 +613,7 @@ export class AnalyticsService {
         paymentMethod: sale.paymentMethod,
         orderType: sale.orderType,
         customerName: sale.customerName,
+        tableNumber: sale.tableNumber,
         totalMinor: sale.totalMinor,
         cashier: sale.user.displayName,
         lines: sale.lines.map((line) => ({

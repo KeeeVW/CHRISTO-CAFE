@@ -233,8 +233,12 @@ function AddItemModal({ categories, onClose, onSaved }: { categories: string[]; 
 }
 
 function EditItemModal({ item, categories, onClose, onSaved }: { item: StockItem; categories: string[]; onClose: () => void; onSaved: () => void }) {
-  const [form, setForm] = useState({ name: item.name, category: item.category ?? '', threshold: item.reorderThreshold, notes: item.notes ?? '' });
+  const initialCost = item.averageUnitCostMinor === null ? '' : (Number(item.averageUnitCostMinor) / 100).toFixed(2);
+  const [form, setForm] = useState({ name: item.name, category: item.category ?? '', threshold: item.reorderThreshold, notes: item.notes ?? '', unitCost: initialCost });
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const costChanged = form.unitCost.trim() !== initialCost;
+  const unitCostMinor = form.unitCost.trim() ? parseAmountMinor(form.unitCost) : null;
+  const costInvalid = costChanged && Boolean(form.unitCost.trim()) && unitCostMinor === null;
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) => api(`/admin/inventory/${item.id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     onSuccess: onSaved,
@@ -245,13 +249,23 @@ function EditItemModal({ item, categories, onClose, onSaved }: { item: StockItem
         <>
           <Button variant="ghost" className="me-auto text-red-700" onClick={() => setConfirmArchive(true)}>Archive item</Button>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button disabled={!form.name.trim() || save.isPending} onClick={() => save.mutate({ name: form.name.trim(), category: form.category.trim() || null, reorderThreshold: form.threshold.trim() || '0', notes: form.notes.trim() || null })}>{save.isPending ? 'Saving…' : 'Save changes'}</Button>
+          <Button disabled={!form.name.trim() || costInvalid || save.isPending} onClick={() => save.mutate({
+            name: form.name.trim(),
+            category: form.category.trim() || null,
+            reorderThreshold: form.threshold.trim() || '0',
+            notes: form.notes.trim() || null,
+            ...(costChanged ? { unitCostMinor } : {}),
+          })}>{save.isPending ? 'Saving…' : 'Save changes'}</Button>
         </>
       )}>
       <div className="grid gap-4">
         <Field label="Item name"><Input dir="auto" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} maxLength={160} /></Field>
         <Field label="Category"><CategoryInput value={form.category} onChange={(category) => setForm({ ...form, category })} categories={categories} /></Field>
         <Field label={`Low-stock level (${item.unit})`}><Input inputMode="decimal" value={form.threshold} onChange={(event) => setForm({ ...form, threshold: event.target.value })} /></Field>
+        <Field label={`Purchase price (EGP per ${item.unit})`} error={costInvalid ? 'Enter a price such as 42.50' : undefined}>
+          <Input inputMode="decimal" value={form.unitCost} onChange={(event) => setForm({ ...form, unitCost: event.target.value })} placeholder="Not set" />
+        </Field>
+        {costChanged && <p className="-mt-2 text-xs text-cafe-muted">The new price is used for the cost (and gross profit) of sales from now on. Past sales keep the cost they were sold with.</p>}
         <Field label="Notes"><Textarea dir="auto" rows={2} maxLength={500} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></Field>
         {save.error && <ErrorMessage>{errorText(save.error)}</ErrorMessage>}
       </div>

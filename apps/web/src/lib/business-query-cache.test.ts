@@ -120,11 +120,11 @@ describe('business query invalidation', () => {
     client.clear();
   });
 
-  it('maps foreground/background sync events to the same mutation refresh rules', () => {
-    expect(businessChangesForSyncEvent('SALE')).toBe('sale');
-    expect(businessChangesForSyncEvent('RETURN')).toBe('sale');
-    expect(businessChangesForSyncEvent('SHIFT_OPEN')).toBe('shift');
-    expect(businessChangesForSyncEvent('SHIFT_CLOSE')).toBe('shift');
+  it('maps recorded events to the same refresh rules as the screens that make them', () => {
+    expect(businessChangesForSyncEvent('SALE')).toEqual(['sale', 'heldOrder']);
+    expect(businessChangesForSyncEvent('RETURN')).toEqual(['sale', 'heldOrder']);
+    expect(businessChangesForSyncEvent('SHIFT_OPEN')).toEqual(['shift']);
+    expect(businessChangesForSyncEvent('SHIFT_CLOSE')).toEqual(['shift']);
   });
 
   it('invalidates the matching live cache when another browser tab announces a sale', async () => {

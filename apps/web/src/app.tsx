@@ -1,5 +1,4 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { SyncProvider } from './sync/sync-context';
 import { useAuth } from './auth/auth-context';
 import { LoginPage } from './auth/login-page';
 import { AppShell } from './components/app-shell';
@@ -10,6 +9,7 @@ import { SalesPage, ShiftsPage } from './pages/records-pages';
 import { ReportsPage } from './pages/reports-page';
 import { ExpensesPage } from './pages/expenses-page';
 import { ProductsPage, UsersPage } from './pages/admin-pages';
+import { SettingsPage } from './pages/settings-page';
 import { InventoryPage } from './pages/inventory-page';
 import { SuppliersPage } from './pages/suppliers-page';
 import { Badge } from './components/ui';
@@ -40,6 +40,7 @@ function GuardedRoutes() {
         <Route path="inventory" element={admin ? <InventoryPage /> : <RestrictedPage />} />
         <Route path="suppliers" element={admin ? <SuppliersPage /> : <RestrictedPage />} />
         <Route path="users" element={admin ? <UsersPage /> : <RestrictedPage />} />
+        <Route path="settings" element={admin ? <SettingsPage /> : <RestrictedPage />} />
         {/* The Returns page was removed in V2; old bookmarks land on the overview. */}
         <Route path="returns" element={<Navigate to="/" replace />} />
       </Route>
@@ -60,10 +61,8 @@ function RestrictedPage() {
 
 export function App() {
   return (
-    <SyncProvider>
-      <BrowserRouter>
-        <GuardedRoutes />
-      </BrowserRouter>
-    </SyncProvider>
+    <BrowserRouter>
+      <GuardedRoutes />
+    </BrowserRouter>
   );
 }

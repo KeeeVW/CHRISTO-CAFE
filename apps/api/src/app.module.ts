@@ -8,8 +8,11 @@ import { BusinessController } from './business/business.controller';
 import { BusinessService, runShiftBackup, SHIFT_BACKUP_RUNNER } from './business/business.service';
 import { AnalyticsService } from './business/analytics.service';
 import { ExpensesService } from './business/expenses.service';
+import { HeldOrdersService } from './business/held-orders.service';
 import { AppController } from './app.controller';
 import { PrismaModule } from './prisma/prisma.module';
+import { PrintingController } from './printing/printing.controller';
+import { PrinterService } from './printing/printer.service';
 
 // The frontend is served by the local web server on port 5800
 // (apps/api/scripts/Serve-ChristoCafeWeb.cjs), which proxies /api to this API.
@@ -32,11 +35,13 @@ import { PrismaModule } from './prisma/prisma.module';
     PrismaModule,
     AuthModule,
   ],
-  controllers: [AppController, BusinessController],
+  controllers: [AppController, BusinessController, PrintingController],
   providers: [
     BusinessService,
     AnalyticsService,
     ExpensesService,
+    HeldOrdersService,
+    PrinterService,
     { provide: SHIFT_BACKUP_RUNNER, useValue: runShiftBackup },
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_GUARD, useClass: RolesGuard },

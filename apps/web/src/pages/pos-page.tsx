@@ -1,23 +1,34 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Coffee, Minus, Plus, Search, ShoppingBag, Trash2, WifiOff } from 'lucide-react';
+import { ClipboardList, Coffee, Minus, Plus, Search, ShoppingBag, Trash2, Wallet } from 'lucide-react';
+import type { AppSettings } from '@christo-cafe/contracts';
 import { useAuth } from '../auth/auth-context';
-import { Button, Card, ConfirmDialog, EmptyState, ErrorMessage, Input, Modal, PageTitle } from '../components/ui';
-import { api, ApiError } from '../lib/api';
-import { isServerReachable, useServerReachable } from '../lib/connectivity';
+import { Button, Card, ConfirmDialog, EmptyState, ErrorMessage, Input, Modal, PageTitle, Select } from '../components/ui';
+import { api } from '../lib/api';
 import { businessQueryKeys, refreshBusinessData } from '../lib/business-query-cache';
-import { closeShift, completeSale, lineTotalMinor, openShift, type CartLine } from '../lib/business-actions';
-import { money, numberText } from '../lib/format';
-import { t, tError } from '../lib/i18n';
 import {
-  localDb,
-  type CatalogProduct,
-  type LocalSale,
-} from '../lib/offline-db';
-import { useSync } from '../sync/sync-context';
+  closeShift,
+  completeSale,
+  lineTotalMinor,
+  newSaleAttempt,
+  openShift,
+  type CartLine,
+  type SaleAttempt,
+} from '../lib/business-actions';
+import { money, numberText } from '../lib/format';
+import { printReceiptDirect } from '../lib/receipt-printing';
+import { t, tError } from '../lib/i18n';
+import type { CatalogProduct, HeldOrder, SaleRecord } from '../lib/records';
 import { ReceiptDialog } from '../components/receipt-dialog';
 import { ConfirmShiftStartDialog } from '../components/shift-session-dialogs';
+import {
+  billTitle,
+  CashierExpenseDialog,
+  CloseShiftDialog,
+  OpenBillsDialog,
+  SaveBillDialog,
+} from '../components/pos-dialogs';
 
 type ShiftView = {
   id: string;
@@ -35,47 +46,77 @@ type OutletData = {
   onShiftStarted: () => void;
 };
 
-async function loadCatalog(): Promise<CatalogProduct[]> {
-  if (isServerReachable()) {
-    try {
-      const products = await api<CatalogProduct[]>('/catalog');
-      await localDb.catalog.clear();
-      await localDb.catalog.bulkPut(products);
-      return products;
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 0) return localDb.catalog.toArray();
-      if (!isServerReachable()) return localDb.catalog.toArray();
-      throw error;
-    }
-  }
-  return localDb.catalog.toArray();
+/** Rebuilds the cart of a bill that was kept open. */
+export function cartFromBill(bill: HeldOrder, products: CatalogProduct[]): CartLine[] {
+  return bill.lines.map((line) => {
+    const product = products.find((item) => item.id === line.productId) ?? {
+      id: line.productId,
+      name: line.productName,
+      sku: null,
+      description: null,
+      basePriceMinor: line.unitPriceMinor,
+      category: null,
+      options: [],
+    };
+    return {
+      product,
+      optionId: line.optionId,
+      optionName: line.optionName,
+      unitPriceMinor: line.unitPriceMinor,
+      quantity: Number(line.quantity),
+    };
+  });
 }
 
 export function PosPage() {
-  const serverReachable = useServerReachable();
   const { user } = useAuth();
-  const { flush, pendingCount } = useSync();
   const { activeShift, refreshShift, onShiftClosed, onShiftStarted } = useOutletContext<OutletData>();
   const queryClient = useQueryClient();
-  const catalog = useQuery({ queryKey: businessQueryKeys.catalog, queryFn: loadCatalog });
+  const catalog = useQuery({ queryKey: businessQueryKeys.catalog, queryFn: () => api<CatalogProduct[]>('/catalog') });
+  const settings = useQuery({ queryKey: businessQueryKeys.settings, queryFn: () => api<AppSettings>('/settings') });
+  const heldOrders = useQuery({
+    queryKey: businessQueryKeys.heldOrders,
+    queryFn: () => api<HeldOrder[]>('/held-orders'),
+    refetchInterval: 20_000,
+  });
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [paymentMethod, setPaymentMethod] = useState<'' | 'CASH' | 'INSTAPAY'>('');
   const [orderType, setOrderType] = useState<'DINE_IN' | 'TAKEAWAY'>('DINE_IN');
   const [customerName, setCustomerName] = useState('');
+  const [tableNumber, setTableNumber] = useState<number | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [activeBill, setActiveBill] = useState<HeldOrder | null>(null);
   const [optionProduct, setOptionProduct] = useState<CatalogProduct | null>(null);
-  const [lastSale, setLastSale] = useState<LocalSale | null>(null);
+  const [lastSale, setLastSale] = useState<SaleRecord | null>(null);
+  const [lastSalePrintError, setLastSalePrintError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [confirmShiftStart, setConfirmShiftStart] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
+  const [closeBusy, setCloseBusy] = useState(false);
+  const [expenseOpen, setExpenseOpen] = useState(false);
+  const [billsOpen, setBillsOpen] = useState(false);
+  const [saveBillOpen, setSaveBillOpen] = useState(false);
+  const [billError, setBillError] = useState<string | null>(null);
+  const [cancelBillOpen, setCancelBillOpen] = useState(false);
   const [cartElement, setCartElement] = useState<HTMLDivElement | null>(null);
   const saleSubmissionRef = useRef(false);
+  const saleAttemptRef = useRef<SaleAttempt | null>(null);
   const cartMaxHeight = useViewportFitHeight(cartElement);
   const shiftActionRef = useRef(false);
 
+  // A changed order is a new sale attempt; retrying the same order reuses its ids (no duplicates).
+  useEffect(() => { saleAttemptRef.current = null; }, [cart, paymentMethod, tableNumber, orderType]);
+
   const products = catalog.data ?? [];
+  const tableCount = settings.data?.tableCount ?? 0;
+  const bills = heldOrders.data ?? [];
+  const busyTables = useMemo(
+    () => new Set(bills.filter((bill) => bill.id !== activeBill?.id && bill.tableNumber).map((bill) => bill.tableNumber!)),
+    [bills, activeBill?.id],
+  );
   const categories = useMemo(
     () => [...new Set(products.map((product) => product.category?.name).filter((name): name is string => Boolean(name)))],
     [products],
@@ -101,13 +142,9 @@ export function PosPage() {
       return;
     }
     setCart((current) => {
-      const existing = current.find((line) => line.product.id === product.id && line.optionId === optionId);
+      const existing = current.find((line) => line.product.id === product.id && line.optionId === optionId && line.unitPriceMinor === priceMinor);
       if (existing) {
-        return current.map((line) =>
-          line.product.id === product.id && line.optionId === optionId
-            ? { ...line, quantity: line.quantity + 1 }
-            : line,
-        );
+        return current.map((line) => (line === existing ? { ...line, quantity: line.quantity + 1 } : line));
       }
       return [...current, {
         product,
@@ -122,8 +159,84 @@ export function PosPage() {
 
   function selectProduct(product: CatalogProduct): void {
     setError(null);
+    setNotice(null);
     if (product.options.length) setOptionProduct(product);
     else addProduct(product);
+  }
+
+  function resetOrder(): void {
+    setCart([]);
+    setCustomerName('');
+    setPaymentMethod('');
+    setTableNumber(null);
+    setOrderType('DINE_IN');
+    setActiveBill(null);
+  }
+
+  function openBill(bill: HeldOrder): void {
+    setBillsOpen(false);
+    setError(null);
+    setNotice(null);
+    if (cart.length && !activeBill) {
+      setError(t('Finish, keep open or clear the current order before opening another bill.'));
+      return;
+    }
+    setActiveBill(bill);
+    setCart(cartFromBill(bill, products));
+    setCustomerName(bill.label ?? '');
+    setTableNumber(bill.tableNumber);
+    setOrderType(bill.orderType);
+    setPaymentMethod('');
+  }
+
+  async function saveBill(value: { label: string; tableNumber: number | null }): Promise<void> {
+    if (!cart.length) return;
+    setBusy(true);
+    setBillError(null);
+    try {
+      const body = JSON.stringify({
+        label: value.label || null,
+        tableNumber: value.tableNumber,
+        orderType,
+        lines: cart.map((line) => ({
+          productId: line.product.id,
+          optionId: line.optionId,
+          productName: line.product.name,
+          optionName: line.optionName,
+          quantity: line.quantity.toFixed(3).replace(/\.?0+$/, ''),
+          unitPriceMinor: line.unitPriceMinor,
+        })),
+      });
+      const saved = activeBill
+        ? await api<HeldOrder>(`/held-orders/${activeBill.id}`, { method: 'PUT', body })
+        : await api<HeldOrder>('/held-orders', { method: 'POST', body });
+      setSaveBillOpen(false);
+      resetOrder();
+      setNotice(t('Bill saved: {name}. Find it under “Open bills” when the customer pays.', { name: billTitle(saved) }));
+      await refreshBusinessData(queryClient, 'heldOrder');
+    } catch (cause) {
+      setBillError(cause instanceof Error ? cause.message : 'Could not save the bill');
+      await refreshBusinessData(queryClient, 'heldOrder');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelBill(): Promise<void> {
+    if (!activeBill) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/held-orders/${activeBill.id}/cancel`, { method: 'POST', body: JSON.stringify({ reason: null }) });
+      setCancelBillOpen(false);
+      resetOrder();
+      await refreshBusinessData(queryClient, 'heldOrder');
+    } catch (cause) {
+      setCancelBillOpen(false);
+      setError(cause instanceof Error ? cause.message : 'Could not cancel the bill');
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function startShift(openingCashMinor: number): Promise<void> {
@@ -135,7 +248,6 @@ export function PosPage() {
       setConfirmShiftStart(false);
       onShiftStarted();
       await refreshBusinessData(queryClient, 'shift');
-      await flush();
       await refreshShift();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not open the shift');
@@ -149,19 +261,26 @@ export function PosPage() {
     saleSubmissionRef.current = true;
     setBusy(true);
     setError(null);
+    setNotice(null);
+    saleAttemptRef.current ??= newSaleAttempt();
     try {
-      const saved = await completeSale(user, activeShift.id, paymentMethod, cart, customerName, {
-        shiftNumber: activeShift.shiftNumber,
-        shiftName: activeShift.shiftName,
-      }, orderType);
-      setLastSale(saved);
-      setCart([]);
-      setCustomerName('');
-      setPaymentMethod('');
-      await refreshBusinessData(queryClient, 'sale');
-      await flush();
-      const refreshedSale = await localDb.sales.get(saved.id);
-      if (refreshedSale) setLastSale(refreshedSale);
+      const saved = await completeSale(user, activeShift, paymentMethod, cart, {
+        customerName,
+        orderType,
+        tableNumber: orderType === 'DINE_IN' ? tableNumber : null,
+        heldOrderId: activeBill?.id ?? null,
+      }, saleAttemptRef.current);
+      resetOrder();
+      saleAttemptRef.current = null;
+      const printerSettings = settings.data;
+      if (printerSettings?.receiptPrinterName && printerSettings.autoPrintReceipt) {
+        // Straight to the receipt printer; the receipt window only opens if printing fails.
+        void autoPrintReceipt(saved, printerSettings);
+      } else {
+        setLastSalePrintError(null);
+        setLastSale(saved);
+      }
+      await refreshBusinessData(queryClient, ['sale', 'heldOrder']);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Sale could not be saved');
     } finally {
@@ -170,25 +289,36 @@ export function PosPage() {
     }
   }
 
+  async function autoPrintReceipt(saved: SaleRecord, printerSettings: AppSettings): Promise<void> {
+    setNotice(t('Sale saved. Printing receipt #{number}…', { number: saved.receiptNumber }));
+    try {
+      await printReceiptDirect(saved, printerSettings, true);
+      setNotice(t('Sale saved and receipt #{number} printed.', { number: saved.receiptNumber }));
+    } catch (cause) {
+      setNotice(null);
+      setLastSalePrintError(cause instanceof Error
+        ? t('The receipt was not printed: {message}', { message: tError(cause.message) })
+        : t('The receipt was not printed.'));
+      setLastSale(saved);
+    }
+  }
+
   async function closeCurrentShift(): Promise<void> {
     if (!user || !activeShift || !ownsShift || shiftActionRef.current) return;
     shiftActionRef.current = true;
-    const localShift = await localDb.shifts.get(activeShift.id);
-    if (!localShift) {
-      setError(t('This shift is not available in local storage. Reconnect before closing it.'));
-      shiftActionRef.current = false;
-      return;
-    }
+    setCloseBusy(true);
     try {
-      await closeShift(user, localShift);
+      await closeShift(user, activeShift.id);
+      setConfirmClose(false);
       onShiftClosed();
       await refreshBusinessData(queryClient, 'shift');
-      await flush();
       await refreshShift();
     } catch (cause) {
+      setConfirmClose(false);
       setError(cause instanceof Error ? cause.message : 'Could not close the shift');
     } finally {
       shiftActionRef.current = false;
+      setCloseBusy(false);
     }
   }
 
@@ -205,13 +335,26 @@ export function PosPage() {
         eyebrow={t('Point of Sale')}
         title={t('Make a sale')}
         description={t('Choose products and payment method, then save and print a receipt.')}
-        actions={
-          activeShift && ownsShift ? (
-            <Button variant="secondary" size="sm" onClick={() => setConfirmClose(true)}>
-              {t('Close shift')}
+        actions={(
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setBillsOpen(true)}>
+              <ClipboardList size={15} />
+              {t('Open bills')}
+              {bills.length > 0 && <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-bold text-white">{numberText(bills.length)}</span>}
             </Button>
-          ) : null
-        }
+            {ownsShift && (
+              <Button variant="secondary" size="sm" onClick={() => setExpenseOpen(true)}>
+                <Wallet size={15} />
+                {t('Drawer expense')}
+              </Button>
+            )}
+            {activeShift && ownsShift && (
+              <Button variant="secondary" size="sm" onClick={() => setConfirmClose(true)}>
+                {t('Close shift')}
+              </Button>
+            )}
+          </div>
+        )}
       />
       {!ownsShift && (
         <Card className="mb-6 flex flex-wrap items-center justify-between gap-4 p-4">
@@ -229,6 +372,7 @@ export function PosPage() {
       {catalog.isLoading && <p className="py-12 text-center text-sm text-cafe-muted">{t('Loading the product catalog…')}</p>}
       {catalog.error && <ErrorMessage>{tError(catalog.error instanceof Error ? catalog.error.message : 'Could not load products')}</ErrorMessage>}
       {error && <div className="mb-4"><ErrorMessage>{tError(error)}</ErrorMessage></div>}
+      {notice && <div role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-900">{notice}</div>}
       {!catalog.isLoading && !products.length && (
         <EmptyState title={t('No products yet')} detail={t('An administrator needs to add products before the cashier can create sales.')} />
       )}
@@ -297,12 +441,16 @@ export function PosPage() {
           <Card className="pos-cart flex max-h-[calc(100dvh-7rem)] min-h-[480px] flex-col overflow-hidden lg:min-h-[360px]" style={cartMaxHeight ? { maxHeight: cartMaxHeight } : undefined} aria-label={t('Current order')}>
             <div className="shrink-0 border-b border-cafe-sand px-4 py-3">
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-cafe-copper">{t('Current order')}</p>
-                  <h2 className="font-display text-lg font-semibold">{t('New sale')}</h2>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-cafe-copper">{activeBill ? t('Open bill') : t('Current order')}</p>
+                  <h2 className="truncate font-display text-lg font-semibold"><bdi>{activeBill ? billTitle(activeBill) : t('New sale')}</bdi></h2>
                 </div>
                 <div className="flex items-center gap-2">
-                  {cart.length > 0 && (
+                  {activeBill ? (
+                    <button type="button" className="rounded-lg px-2 py-1 text-xs font-semibold text-cafe-muted hover:bg-cafe-cream" onClick={resetOrder}>
+                      {t('Leave bill')}
+                    </button>
+                  ) : cart.length > 0 && (
                     <button type="button" className="rounded-lg px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50" onClick={() => setCart([])}>
                       {t('Clear')}
                     </button>
@@ -347,6 +495,7 @@ export function PosPage() {
                       aria-label={t('Remove {name}', { name: line.product.name })}
                       className="shrink-0 rounded-md p-1 text-cafe-muted hover:bg-red-50 hover:text-red-700"
                       onClick={() => setCart((items) => items.filter((item) => item !== line))}
+                      disabled={busy}
                     >
                       <Trash2 size={14} />
                     </button>
@@ -381,29 +530,57 @@ export function PosPage() {
                   ))}
                 </div>
               </fieldset>
-              <label className="block">
-                <span className="sr-only">{t('Customer / Table Name')}</span>
-                <Input
-                  aria-label={t('Customer / Table Name')}
-                  dir="auto"
-                  value={customerName}
-                  onChange={(event) => setCustomerName(event.target.value)}
-                  maxLength={120}
-                  placeholder={t('Customer / table name (optional)')}
-                  autoComplete="off"
-                />
-              </label>
+              <div className={`grid gap-2 ${orderType === 'DINE_IN' && tableCount > 0 ? 'grid-cols-[1fr_110px]' : ''}`}>
+                <label className="block">
+                  <span className="sr-only">{t('Customer name')}</span>
+                  <Input
+                    aria-label={t('Customer name')}
+                    dir="auto"
+                    value={customerName}
+                    onChange={(event) => setCustomerName(event.target.value)}
+                    maxLength={120}
+                    placeholder={t('Customer name (optional)')}
+                    autoComplete="off"
+                  />
+                </label>
+                {orderType === 'DINE_IN' && tableCount > 0 && (
+                  <Select
+                    aria-label={t('Table')}
+                    value={tableNumber ?? ''}
+                    onChange={(event) => setTableNumber(event.target.value ? Number(event.target.value) : null)}
+                  >
+                    <option value="">{t('No table')}</option>
+                    {Array.from({ length: tableCount }, (_, index) => index + 1).map((table) => (
+                      <option key={table} value={table}>
+                        {t('Table {number}', { number: table })}{busyTables.has(table) ? ' •' : ''}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-cafe-muted">{t('Total')} · {numberText(itemCount)} {t('items')}</span>
                 <span className="font-display text-2xl font-bold">{money(totalMinor)}</span>
               </div>
               <Button className="w-full py-3 text-base" disabled={!cart.length || !ownsShift || !paymentMethod || busy} onClick={() => void finishSale()}>
-                {busy ? t('Saving sale…') : t('Complete sale')}
+                {busy ? t('Saving sale…') : activeBill ? t('Take payment') : t('Complete sale')}
               </Button>
               {cart.length > 0 && !paymentMethod && <p className="text-center text-[11px] text-amber-800">{t('Choose a payment method to complete the sale.')}</p>}
-              <div className="flex items-center justify-center gap-1.5 text-[10px] text-cafe-muted">
-                {!serverReachable && <WifiOff size={12} />}
-                {t('Saved on this device first · {count} waiting to be sent', { count: numberText(pendingCount) })}
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className={activeBill ? '' : 'col-span-2'}
+                  disabled={!cart.length || !ownsShift || busy}
+                  onClick={() => { setBillError(null); setSaveBillOpen(true); }}
+                >
+                  {activeBill ? t('Save changes to bill') : t('Keep bill open (pay later)')}
+                </Button>
+                {activeBill && (
+                  <Button variant="ghost" size="sm" className="text-red-700" disabled={busy || !ownsShift} onClick={() => setCancelBillOpen(true)}>
+                    {t('Cancel bill')}
+                  </Button>
+                )}
               </div>
             </div>
           </Card>
@@ -427,13 +604,42 @@ export function PosPage() {
         </Modal>
       )}
       {confirmClose && (
+        <CloseShiftDialog busy={closeBusy} onConfirm={() => void closeCurrentShift()} onCancel={() => setConfirmClose(false)} />
+      )}
+      {expenseOpen && (
+        <CashierExpenseDialog
+          onClose={() => setExpenseOpen(false)}
+          onSaved={() => {
+            setExpenseOpen(false);
+            setNotice(t('Expense saved. It is deducted from the expected drawer amount.'));
+            void refreshBusinessData(queryClient, 'expense');
+          }}
+        />
+      )}
+      {billsOpen && (
+        <OpenBillsDialog bills={bills} tableCount={tableCount} activeBillId={activeBill?.id ?? null} onOpen={openBill} onClose={() => setBillsOpen(false)} />
+      )}
+      {saveBillOpen && (
+        <SaveBillDialog
+          tableCount={tableCount}
+          busyTables={busyTables}
+          initial={{ label: customerName, tableNumber: orderType === 'DINE_IN' ? tableNumber : null }}
+          busy={busy}
+          error={billError}
+          onSave={(value) => void saveBill(value)}
+          onClose={() => setSaveBillOpen(false)}
+        />
+      )}
+      {cancelBillOpen && activeBill && (
         <ConfirmDialog
-          title={t('Close this shift?')}
-          message={t('New sales will need a new shift. The shift report stays available in Shift history.')}
-          confirmLabel={t('Close shift')}
-          cancelLabel={t('Cancel')}
-          onConfirm={() => { setConfirmClose(false); void closeCurrentShift(); }}
-          onCancel={() => setConfirmClose(false)}
+          title={t('Cancel this bill?')}
+          message={t('The bill {name} is removed from open bills without a sale. Use this only if the customer left without ordering.', { name: billTitle(activeBill) })}
+          confirmLabel={t('Cancel bill')}
+          cancelLabel={t('Back')}
+          danger
+          busy={busy}
+          onConfirm={() => void cancelBill()}
+          onCancel={() => setCancelBillOpen(false)}
         />
       )}
       {confirmShiftStart && user?.role === 'CASHIER' && (
@@ -445,7 +651,7 @@ export function PosPage() {
           onCancel={() => setConfirmShiftStart(false)}
         />
       )}
-      {lastSale && <ReceiptDialog sale={lastSale} purpose="sale-complete" onClose={() => setLastSale(null)} />}
+      {lastSale && <ReceiptDialog sale={lastSale} purpose="sale-complete" initialError={lastSalePrintError} onClose={() => { setLastSale(null); setLastSalePrintError(null); }} />}
     </div>
   );
 }

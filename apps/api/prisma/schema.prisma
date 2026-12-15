@@ -22,6 +22,12 @@ enum PaymentMethod {
   INSTAPAY
 }
 
+enum HeldOrderStatus {
+  OPEN
+  PAID
+  CANCELLED
+}
+
 enum MovementSource {
   PURCHASE
   SALE
@@ -48,6 +54,7 @@ model User {
   movements    StockMovement[]
   auditEvents  AuditEvent[]
   expenses     Expense[]       @relation("ExpenseRecordedBy")
+  heldOrders   HeldOrder[]     @relation("HeldOrderCreatedBy")
 }
 
 model Session {
@@ -56,6 +63,8 @@ model Session {
   userId    String   @db.Uuid
   expiresAt DateTime
   createdAt DateTime @default(now())
+  // Last authenticated request; administrator sessions end after a period without activity.
+  lastSeenAt DateTime @default(now())
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, expiresAt])
@@ -232,6 +241,7 @@ model Sale {
   orderType     OrderType
   paymentMethod PaymentMethod?
   customerName  String?        @db.VarChar(120)
+  tableNumber   Int?
   occurredAt    DateTime
   recordedAt    DateTime       @default(now())
   totalMinor    Int
@@ -370,4 +380,37 @@ model Expense {
   @@index([shiftId])
   @@index([categoryId])
   @@index([deletedAt, occurredAt])
+}
+
+// An order kept aside before payment (a table or a named bill). It is not a sale and does not
+// move stock until it is paid; paying it creates a normal Sale and links it here.
+model HeldOrder {
+  id           String          @id @default(uuid()) @db.Uuid
+  orderNumber  Int             @unique @default(autoincrement())
+  label        String?         @db.VarChar(120)
+  tableNumber  Int?
+  orderType    OrderType       @default(DINE_IN)
+  note         String?         @db.VarChar(500)
+  lines        Json
+  totalMinor   Int
+  status       HeldOrderStatus @default(OPEN)
+  createdBy    String          @db.Uuid
+  updatedBy    String?         @db.Uuid
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  closedAt     DateTime?
+  closedBy     String?         @db.Uuid
+  saleId       String?         @unique @db.Uuid
+  cancelReason String?         @db.VarChar(500)
+  creator      User            @relation("HeldOrderCreatedBy", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+}
+
+// Small administrator settings (for example the number of tables).
+model AppSetting {
+  key       String   @id @db.VarChar(64)
+  value     Json
+  updatedAt DateTime @updatedAt
+  updatedBy String?  @db.Uuid
 }

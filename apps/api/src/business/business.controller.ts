@@ -7,9 +7,17 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
+  BadRequestException,
+  Header,
+  StreamableFile,
 } from '@nestjs/common';
 import {
+  cashierExpenseSchema,
+  cancelHeldOrderSchema,
+  heldOrderSchema,
+  settingsUpdateSchema,
   createCategorySchema,
   createInventoryItemSchema,
   createProductSchema,
@@ -43,6 +51,9 @@ import { AnalyticsService } from './analytics.service';
 import { BusinessService } from './business.service';
 import { ExpensesService } from './expenses.service';
 import { shiftTypeOf, summarizeFinance } from './finance';
+import { HeldOrdersService } from './held-orders.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { businessMonthOf, monthlyWorkbookBuffer, workbookFileName } from '../reports/monthly-workbook';
 
 @Controller()
 export class BusinessController {
@@ -50,7 +61,99 @@ export class BusinessController {
     private readonly business: BusinessService,
     private readonly analytics: AnalyticsService,
     private readonly expenses: ExpensesService,
+    private readonly heldOrders: HeldOrdersService,
+    private readonly prisma: PrismaService,
   ) {}
+
+  // ---------------------------------------------------------------- settings, system, stock alerts
+
+  @Get('settings')
+  settings() {
+    return this.heldOrders.getSettings();
+  }
+
+  @Roles('ADMIN')
+  @Patch('admin/settings')
+  saveSettings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodPipe(settingsUpdateSchema)) body: unknown,
+  ) {
+    return this.heldOrders.saveSettings(user, body);
+  }
+
+  @Get('system/status')
+  systemStatus() {
+    return this.business.getSystemStatus();
+  }
+
+  @Get('inventory/low-stock')
+  lowStock() {
+    return this.business.getLowStock();
+  }
+
+  // ---------------------------------------------------------------- open bills (tables)
+
+  @Get('held-orders')
+  openHeldOrders() {
+    return this.heldOrders.listOpen();
+  }
+
+  @Post('held-orders')
+  createHeldOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodPipe(heldOrderSchema)) body: unknown,
+  ) {
+    return this.heldOrders.create(user, body);
+  }
+
+  @Put('held-orders/:id')
+  updateHeldOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(heldOrderSchema)) body: unknown,
+  ) {
+    return this.heldOrders.update(user, id, body);
+  }
+
+  @Post('held-orders/:id/cancel')
+  cancelHeldOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(cancelHeldOrderSchema)) body: unknown,
+  ) {
+    return this.heldOrders.cancel(user, id, body);
+  }
+
+  // ---------------------------------------------------------------- cashier drawer expenses
+
+  @Get('expense-categories')
+  expenseCategoriesForCashier() {
+    return this.expenses.activeCategories();
+  }
+
+  @Roles('CASHIER')
+  @Post('expenses')
+  recordDrawerExpense(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodPipe(cashierExpenseSchema)) body: unknown,
+  ) {
+    return this.expenses.createForCashier(user, body);
+  }
+
+  // ---------------------------------------------------------------- monthly Excel file
+
+  @Roles('ADMIN')
+  @Get('admin/reports/monthly-workbook')
+  @Header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  async monthlyWorkbook(@Query('month') month?: string) {
+    const selected = month ?? businessMonthOf(new Date());
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selected)) throw new BadRequestException('Month must use YYYY-MM format');
+    const buffer = await monthlyWorkbookBuffer(this.prisma, selected);
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${workbookFileName(selected)}"`,
+    });
+  }
 
   @Get('catalog')
   catalog() {
@@ -90,8 +193,8 @@ export class BusinessController {
   }
 
   @Get('shifts')
-  async shifts(@CurrentUser() user: AuthenticatedUser) {
-    const shifts = await this.business.getShifts(user);
+  async shifts(@CurrentUser() user: AuthenticatedUser, @Query('limit') limit?: string) {
+    const shifts = await this.business.getShifts(user, limit ? Number.parseInt(limit, 10) || 300 : 300);
     const figures = user.role === 'ADMIN'
       ? await this.analytics.shiftListFigures(shifts.map((shift) => shift.id))
       : null;
@@ -387,6 +490,16 @@ export class BusinessController {
     @Body(new ZodPipe(purchaseReceiptSchema)) body: unknown,
   ) {
     return this.business.receivePurchase(user, body);
+  }
+
+  @Roles('ADMIN')
+  @Put('admin/purchases/:id')
+  updatePurchase(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(purchaseReceiptSchema)) body: unknown,
+  ) {
+    return this.business.updatePurchase(user, id, body);
   }
 
   @Roles('ADMIN')

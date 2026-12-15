@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/auth-context';
 import { Badge, Card, ErrorMessage, KpiCard, PageTitle, SectionTitle, SegmentedControl, Spinner } from '../components/ui';
+import { LowStockCard } from '../components/low-stock-card';
 import { BarSeries, ChartFrame, DonutChart, RankingList, TrendChart } from '../components/charts';
 import { PeriodFilter } from '../components/period-filter';
 import { api } from '../lib/api';
@@ -76,13 +77,13 @@ export function AdminOverviewPage() {
         <PeriodFilter value={period} onChange={setPeriod} />
       </Card>
 
+      <div className="mb-5"><LowStockCard limit={9} /></div>
       {analytics.error && <div className="mb-4"><ErrorMessage>{analytics.error instanceof Error ? analytics.error.message : 'Could not load the overview'}</ErrorMessage></div>}
       {!report && analytics.isLoading && <Spinner label="Loading the overview…" />}
 
       {report && (
         <div className={analytics.isFetching ? 'opacity-70 transition-opacity' : 'transition-opacity'}>
           <KpiGrid report={report} currentShift={currentShift.data ?? null} />
-          {!report.summary.costComplete && report.summary.revenueMinor > 0 && <CostCoverageNotice report={report} />}
 
           <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
             <ChartFrame
@@ -167,9 +168,7 @@ function KpiGrid({ report, currentShift }: { report: AnalyticsReport; currentShi
         value={money(summary.grossProfitMinor)}
         tone={summary.grossProfitMinor < 0 ? 'negative' : 'positive'}
         icon={<ArrowUpRight size={16} />}
-        detail={summary.costComplete
-          ? `Margin ${percentText(summary.grossMarginPercent)}`
-          : <span className="text-amber-700">Costed sales only ({percentText(summary.costCoveragePercent)} of revenue)</span>}
+        detail={`Margin ${percentText(summary.grossMarginPercent)}`}
       />
       <KpiCard label="Total expenses" value={money(summary.expensesMinor)} tone={summary.expensesMinor ? 'warning' : 'neutral'} icon={<Wallet size={16} />} detail={`${summary.expensesCount} recorded · ${percentText(summary.expenseToSalesPercent)} of sales`} />
       <KpiCard
@@ -193,24 +192,6 @@ function KpiGrid({ report, currentShift }: { report: AnalyticsReport; currentShi
   );
 }
 
-function CostCoverageNotice({ report }: { report: AnalyticsReport }) {
-  const missing = report.rankings.missingCostProducts;
-  return (
-    <div role="status" className="mt-4 flex flex-wrap items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-      <AlertTriangle size={18} className="mt-0.5 shrink-0" />
-      <div className="min-w-0 flex-1">
-        <p className="font-semibold">
-          {money(report.summary.uncostedRevenueMinor)} of sales ({percentText(100 - (report.summary.costCoveragePercent ?? 0))}) has no cost data and is not counted as profit.
-        </p>
-        <p className="mt-1 text-xs">
-          {missing.length} product(s) sold without a recipe or a stock price, for example {missing.slice(0, 4).map((row) => row.name).join(', ')}.
-          Link them to stock items under Products (and record purchase prices) to measure their profit.
-        </p>
-      </div>
-      <Link to="/products" className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100">Open products</Link>
-    </div>
-  );
-}
 
 function CurrentShiftPanel({ shift, loading }: { shift: ShiftSummary | null; loading: boolean }) {
   if (loading) return <Card className="p-4"><Spinner label="Loading the current shift…" /></Card>;
@@ -238,7 +219,7 @@ function CurrentShiftPanel({ shift, loading }: { shift: ShiftSummary | null; loa
         <Figure label="Sales" value={money(finance.revenueMinor)} />
         <Figure label="Orders" value={String(finance.salesCount)} />
         <Figure label="Avg. order" value={money(finance.averageOrderMinor)} />
-        <Figure label="Gross profit" value={money(finance.grossProfitMinor ?? 0)} note={finance.costComplete === false ? 'costed only' : undefined} />
+        <Figure label="Gross profit" value={money(finance.grossProfitMinor ?? 0)} />
         <Figure label="Expenses" value={money(finance.expensesMinor ?? 0)} tone="out" />
         <Figure label="Net result" value={money(finance.netOperatingMinor ?? 0)} tone={(finance.netOperatingMinor ?? 0) < 0 ? 'out' : 'in'} />
       </dl>

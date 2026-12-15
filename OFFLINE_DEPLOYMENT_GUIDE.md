@@ -23,7 +23,7 @@ corepack pnpm install --offline --frozen-lockfile
 
 1. Keep the application and source database running while making a backup.
 2. Run `Backup-ChristoCafe.ps1 -Reason MANUAL` and wait for the successful completion message.
-3. Copy the entire resulting backup directory, including `manifest.json`, the PostgreSQL dump, CSV exports, and Excel workbook, to a separate protected drive.
+3. Copy the entire backup folder (`Database\` with the dump and `manifest.json`, and `Excel\` with the monthly workbooks) to a separate protected drive.
 4. Run `Verify-ChristoCafeBackup.ps1` against `christo-cafe.dump`. A successful verification checks the manifest hash and restores into an isolated database without changing the source database.
 5. Keep the backup private. It contains real business records and must not be added to the application package or committed to source control.
 
@@ -72,4 +72,4 @@ The application API, frontend, authentication, and PostgreSQL database run local
 
 Windows, the PostgreSQL service, and a compatible browser are target-machine prerequisites. Receipt printing additionally depends on a locally installed Windows printer and driver. Obtain the browser installer and printer-driver package before transferring the computer if those are not already installed. No claim is made that a specific printer model/driver works without testing that hardware.
 
-Offline sign-in requires credentials to exist in the local database or the app's local offline credential store. Administrator and cashier accounts use the application's existing authentication and authorization rules; a newly installed account must be provisioned before the target is disconnected. This deployment guide does not bypass authentication or account permissions.
+Sign-in checks the account in the local database, so the local server must be running. Administrator and cashier accounts use the application's existing authentication and authorization rules; a newly installed account must be provisioned before the target is disconnected. This deployment guide does not bypass authentication or account permissions.

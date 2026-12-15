@@ -43,11 +43,21 @@ export class SessionGuard implements CanActivate {
       where: { tokenHash },
       include: { user: true },
     });
-    if (!session || session.expiresAt <= new Date() || !session.user.active) {
+    const now = new Date();
+    const idleMinutes = Number(process.env.ADMIN_IDLE_MINUTES ?? 10);
+    // Administrator sessions end after a period without any request (the page also signs out on
+    // its own after the same time without mouse or keyboard activity).
+    const idleExpired = session?.user.role === 'ADMIN'
+      && Number.isFinite(idleMinutes) && idleMinutes > 0
+      && now.getTime() - session.lastSeenAt.getTime() > idleMinutes * 60_000;
+    if (!session || session.expiresAt <= now || !session.user.active || idleExpired) {
       if (session) {
-        await this.prisma.session.delete({ where: { id: session.id } });
+        await this.prisma.session.deleteMany({ where: { id: session.id } });
       }
       throw new UnauthorizedException('Your session has expired');
+    }
+    if (now.getTime() - session.lastSeenAt.getTime() > 30_000) {
+      await this.prisma.session.updateMany({ where: { id: session.id }, data: { lastSeenAt: now } });
     }
 
     request.user = {

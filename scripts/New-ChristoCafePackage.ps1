@@ -171,8 +171,8 @@ try {
 
   $appScriptsPath = Join-Path $appPath 'scripts'
   New-Item -ItemType Directory -Path $appScriptsPath -Force | Out-Null
-  Copy-Item -LiteralPath (Join-Path $projectRoot 'apps\api\scripts\Export-ChristoCafeData.cjs') -Destination $appScriptsPath
   Copy-Item -LiteralPath (Join-Path $projectRoot 'apps\api\scripts\Serve-ChristoCafeWeb.cjs') -Destination $appScriptsPath
+  Copy-Item -LiteralPath (Join-Path $projectRoot 'apps\api\scripts\catalog-transfer.cjs') -Destination $appScriptsPath
   foreach ($scriptName in @(
       'Install-ChristoCafe-Standalone.ps1',
       'Start-ChristoCafe-Standalone.ps1',
@@ -223,65 +223,8 @@ PostgreSQL installer SHA-256: $installerHash
 Node.js executable SHA-256: $nodeHash
 "@ | Set-Content -LiteralPath (Join-Path $buildPath 'PACKAGE-INFO.txt') -Encoding UTF8
 
-  @'
-تثبيت وتشغيل CHRISTO CAFE - Windows 64-bit
-
-المتطلبات:
-- Windows 10/11 بنظام 64-bit.
-- مساحة خالية لا تقل عن مساحة الحزمة (0.73 GiB حاليًا)، بالإضافة إلى مساحة PostgreSQL وقاعدة البيانات والنسخ الاحتياطية.
-- صلاحية Administrator للتثبيت الأول فقط.
-- تثبيت Google Chrome لفتح التطبيق من الاختصار.
-- يحتوي هذا المجلد على Node.js وملف تثبيت PostgreSQL 16، ويعمل محليًا بعد التثبيت.
-
-التثبيت:
-1. أنشئ مجلدًا جديدًا وفارغًا باسم C:\CHRISTO-CAFE على قرص محلي ثابت NTFS، ثم انسخ محتويات مجلد CHRISTO-CAFE-Standalone من الفلاشة إليه مباشرة؛ يجب أن يكون Install-ChristoCafe.bat داخل C:\CHRISTO-CAFE مباشرة، لا داخل مجلد فرعي. إذا كان المجلد موجودًا من تثبيت سابق، لا تدمج الملفات ولا تستبدلها؛ توقف واطلب مراجعة الإعداد السابق. لا تشغّل البرنامج يوميًا من الفلاشة.
-2. افتح C:\CHRISTO-CAFE وشغّل Install-ChristoCafe.bat أو START-CHRISTO-CAFE.bat. وافق على مطالبة UAC؛ يلزم حساب Windows بصلاحية Administrator لتثبيت PostgreSQL وإنشاء الخدمة. لا تغلق نافذة التثبيت قبل ظهور رسالة الاكتمال.
-3. في مثبّت PostgreSQL المضمّن، ثبّت PostgreSQL Server وCommand Line Tools في المسار الافتراضي C:\Program Files\PostgreSQL\16، مع اسم الخدمة الافتراضي postgresql-x64-16 والمنفذ 5432. اختر كلمة مرور قوية لحساب postgres واحفظها في مكان آمن؛ سيطلبها إعداد CHRISTO CAFE بعد انتهاء المثبّت. لا تغيّر المسار أو اسم الخدمة أو المنفذ، ولا تحتاج إلى Stack Builder أو اتصال إنترنت.
-4. أدخل كلمة مرور postgres التي اخترتها. بعد ذلك أنشئ وأكّد كلمات مرور قوية وفريدة لحساب المدير وحسابي الكاشير؛ الحد الأدنى لكل منها 12 حرفًا. أسماء المستخدمين هي admin وmorning وnight. لا توجد كلمات مرور افتراضية، ولن تحفظ كلمات مرور الدخول في مجلد الحزمة.
-5. ينتظر الإعداد تشغيل خدمة PostgreSQL، وإنشاء قاعدة christo_cafe ودور christo الجديدين، وتطبيق الترحيلات، وإنشاء الحسابات، ثم ينشئ اختصار CHRISTO CAFE على سطح مكتب مستخدم Windows الذي نفّذ التثبيت. استخدم حساب Windows نفسه للتثبيت والتشغيل اليومي.
-6. بعد ظهور رسالة اكتمال التثبيت، يحاول الإعداد بدء التطبيق وفتح Chrome على http://localhost:5800 تلقائيًا. إذا لم تُفتح الصفحة، راجع السجلات ثم شغّل اختصار CHRISTO CAFE أو START-CHRISTO-CAFE.bat. في المرات التالية استخدم الاختصار أو BAT. بعد التأكد من اكتمال الإعداد، افصل الفلاشة.
-
-الاستعادة بعد تعثر التثبيت:
-- اقرأ نص الخطأ وملف %ProgramData%\CHRISTO-CAFE\logs\install.log. لا تكرر المثبّت إذا بدأ تثبيت PostgreSQL أو أُنشئ مجلد بيانات التطبيق؛ فالإعداد الجزئي يحتاج فحصًا يدويًا ولا يدعم الاستكمال التلقائي.
-- لا تحذف C:\ProgramData\CHRISTO-CAFE أو مجلد بيانات PostgreSQL، ولا تحذف قاعدة christo_cafe أو دور christo، ولا تعِد تثبيت PostgreSQL ولا تدمج ملفات الحزمة فوق مجلد سابق. احتفظ بالرسالة والسجل والنسخ الاحتياطية واطلب مراجعة مسؤول النظام.
-- إذا كانت الخدمة تعمل، لا توقفها ولا تغيّر كلمة مرور postgres. يمكن استخدام scripts\Restore-ChristoCafeBackup.ps1 لاستعادة نسخة سليمة إلى قاعدة جديدة منفصلة؛ لا يبدّل ذلك قاعدة التطبيق.
-
-إعداد الطابعة:
-1. ثبّت تعريف Windows الخاص بطابعة Xprinter XP-S200M من وسيط/مصدر موثوق، ثم افتح Settings > Bluetooth & devices > Printers & scanners وأضف الطابعة.
-2. من Printer properties / Printing preferences اختر مقاس الورق المطابق للرول (58 أو 80 مم) واضبط القص/الهوامش بحسب الطابعة. لا تغيّر إعدادات المنفذ أو تشارك الطابعة على الشبكة.
-3. من شاشة الإيصال اختر المقاس نفسه. وضع الطباعة العادي يفتح نافذة الطباعة لاختيار طابعة Xprinter؛ وضع kiosk يرسل إلى طابعة Windows الافتراضية ويحتاج إعداد kiosk منفصلًا، لذلك اتركه معطلًا ما لم يُضبط عمدًا. اختبر بطباعة إيصال محفوظ موجود، لا بإنشاء عملية بيع تجريبية على بيانات حقيقية.
-4. توافق تعريف XP-S200M والقص وعرض الإيصال غير مؤكد حتى الاختبار على الطابعة الفعلية.
-
-حماية البيانات:
-- لن يواصل المثبّت إذا وجد تثبيتًا أو خدمة PostgreSQL، أو ملفات في C:\Program Files\PostgreSQL\16، أو المنفذ 5432 مشغولًا، أو مجلد بيانات CHRISTO CAFE سابقًا تحت C:\ProgramData\CHRISTO-CAFE، أو قاعدة christo_cafe أو دور christo موجودًا؛ لن يحذفها أو يستبدلها. لا تزل PostgreSQL الموجودة ولا تغيّر قواعدها لمجرد تجاوز هذا الفحص. إذا كانت لديك ملفات PostgreSQL قديمة في مسار آخر أو لا تعرف مصدرها، توقف واطلب مراجعتها بدل تشغيل المثبّت.
-- تُخزّن قاعدة البيانات في مجلد بيانات PostgreSQL، خارج مجلد البرنامج. خدمة Windows تبدأ تلقائيًا مع Windows؛ بعد إعادة التشغيل افتح اختصار CHRISTO CAFE لبدء التطبيق. إغلاق المتصفح لا يحذف البيانات، وإغلاق التطبيق لا يوقف قاعدة البيانات.
-- إعدادات الاتصال المحلية موجودة في C:\ProgramData\CHRISTO-CAFE\.env. لا تشارك هذا الملف.
-- النسخ الاحتياطية تحفظ خارج مجلد البرنامج في C:\CHRISTO-CAFE-Backups. لإنشاء نسخة يدوية، افتح PowerShell وشغّل:
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\CHRISTO-CAFE\scripts\Backup-ChristoCafe.ps1" -Reason MANUAL
-  ستحتوي النسخة على ملف PostgreSQL بصيغة dump وتصديرات CSV وExcel. انسخ النسخة المهمة دوريًا إلى قرص خارجي منفصل عن جهاز الكاشير.
-- لإنشاء نسخة يومية مجدولة اختياريًا، افتح PowerShell وشغّل:
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\CHRISTO-CAFE\scripts\Install-ChristoCafeBackupSchedule.ps1"
-  تعمل المهمة بعد تسجيل الدخول إلى Windows، بعد الساعة 08:00 بتوقيت القاهرة، وتتطلب بقاء الجهاز وخدمة PostgreSQL متاحين.
-- للتحقق من سلامة ملف dump دون استبدال قاعدة التشغيل، شغّل:
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\CHRISTO-CAFE\scripts\Verify-ChristoCafeBackup.ps1" -BackupFile "C:\CHRISTO-CAFE-Backups\<اسم-نسخة-الاحتياط>\christo-cafe.dump"
-  سيطلب التحقق كلمة مرور postgres، ويستعيد النسخة في قاعدة مؤقتة منفصلة ثم يحذف تلك القاعدة. هذا فحص للنسخة وليس استعادة لقاعدة التشغيل.
-- لإنشاء قاعدة استعادة منفصلة دون استبدال قاعدة التشغيل، شغّل:
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\CHRISTO-CAFE\scripts\Restore-ChristoCafeBackup.ps1" -BackupFile "C:\CHRISTO-CAFE-Backups\<اسم-نسخة-الاحتياط>\christo-cafe.dump"
-  ينشئ السكربت قاعدة christo_cafe_restore_* جديدة ولا يغيّر إعداد اتصال التطبيق. يجب التحقق من القاعدة الجديدة قبل أن يخطط مسؤول النظام لأي تحويل؛ لا تنفذ pg_restore على قاعدة christo_cafe ولا تحذف بيانات PostgreSQL يدويًا.
-- إذا فشل التثبيت أو توقف أثناء ترحيلات قاعدة البيانات أو إنشاء الحسابات، لا تحذف قاعدة البيانات أو install.json ولا تعاود التثبيت فوق الإعداد الجزئي. احتفظ بسجل C:\ProgramData\CHRISTO-CAFE\logs\install.log وملفات PostgreSQL، واطلب مراجعة فنية قبل المتابعة؛ المثبّت يتوقف عمدًا عند اكتشاف تثبيت موجود ولا ينفذ استئنافًا أو تنظيفًا آليًا.
-- لإغلاق التطبيق، أغلق نافذة المتصفح. لإيقاف واجهة التطبيق أثناء الصيانة شغّل Stop-ChristoCafe.bat؛ خدمة قاعدة البيانات تظل عاملة ولا تُمس.
-- لا تنقل مجلد التثبيت بعد إنشاء الاختصار. لا تستخدم الفلاشة لتشغيل البرنامج يوميًا.
-
-الطابعة:
-- ثبّت تعريف Xprinter XP-S200M على جهاز الكاشير واجعلها الطابعة الافتراضية واضبط ورق 80mm.
-- الطباعة تستخدم نافذة الطباعة المعتادة في المتصفح. لا يمكن تأكيد الطباعة الفعلية أو درج النقد دون اختبار الجهاز والطابعة الحقيقيين.
-
-استكشاف الأخطاء:
-- راجع C:\ProgramData\CHRISTO-CAFE\logs.
-- إذا أبلغ المثبّت عن PostgreSQL أو منفذ موجود، توقف ولا تحذف قاعدة البيانات؛ اطلب مراجعة إعدادها ونسخها الاحتياطية أولًا.
-- إذا لم يبدأ البرنامج، تأكد من تشغيل خدمة postgresql-x64-16، ثم أعد فتح الاختصار. إذا فشل فحص الصحة، راجع سجلات التشغيل في C:\ProgramData\CHRISTO-CAFE\logs، ولا تقتل عملية أخرى تشغل المنفذ 3100.
-- لا يشمل ملف التوزيع بيانات التطوير أو كلمات المرور أو بيانات مبيعات حقيقية.
-'@ | Set-Content -LiteralPath (Join-Path $buildPath 'README-INSTALLATION.txt') -Encoding UTF8
+  # Step-by-step installation guide (Arabic) at the top of the package.
+  Copy-Item -LiteralPath (Join-Path $projectRoot 'DEPLOY_TO_CAFE_COMPUTER.md') -Destination (Join-Path $buildPath 'READ-ME-FIRST.md')
 
   $checksumManifest = Join-Path $buildPath 'SHA256SUMS.txt'
   Get-ChildItem -LiteralPath $buildPath -File -Recurse |

@@ -129,7 +129,13 @@ try {
     $cairoDate = $cairoNow.ToString('yyyy-MM-dd')
   }
 
-  New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+  # Layout (V3):
+  #   <backup folder>\Database\<run>\christo-cafe.dump + manifest.json   restorable database copies
+  #   <backup folder>\Excel\CHRISTO-CAFE-YYYY-MM.xlsx                      one readable workbook per month
+  $databaseDirectory = Join-Path $OutputDirectory 'Database'
+  $excelDirectory = Join-Path $OutputDirectory 'Excel'
+  New-Item -ItemType Directory -Force -Path $databaseDirectory | Out-Null
+  New-Item -ItemType Directory -Force -Path $excelDirectory | Out-Null
   $stamp = $cairoNow.ToString('yyyyMMdd-HHmmss')
   $safeShiftId = if ($ShiftId) { $ShiftId -replace '[^A-Za-z0-9-]', '' } else { 'unknown' }
   $runName = switch ($Reason) {
@@ -138,7 +144,7 @@ try {
     'DAILY' { "daily-$($cairoNow.ToString('yyyyMMdd'))-$stamp" }
     default { "manual-$stamp" }
   }
-  $runDirectory = Join-Path $OutputDirectory $runName
+  $runDirectory = Join-Path $databaseDirectory $runName
   New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
   $dumpPath = Join-Path $runDirectory 'christo-cafe.dump'
 
@@ -157,13 +163,19 @@ try {
     throw 'PostgreSQL dump creation failed.'
   }
 
-  $exporterCandidates = @(
-    (Join-Path $PSScriptRoot 'Export-ChristoCafeData.cjs'),
-    (Join-Path $root 'app\scripts\Export-ChristoCafeData.cjs'),
-    (Join-Path $root 'apps\api\scripts\Export-ChristoCafeData.cjs')
+  $helperCandidates = @(
+    $env:CHRISTO_CAFE_BACKUP_HELPER,
+    (Join-Path $root 'apps\api\dist\reports\backup-cli.js'),
+    (Join-Path $root 'app\dist\reports\backup-cli.js'),
+    (Join-Path $root 'dist\reports\backup-cli.js'),
+    (Join-Path $PSScriptRoot '..\app\dist\reports\backup-cli.js')
   )
-  $exporter = $exporterCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-  if (-not $exporter) { throw 'The database export script is missing from this installation.' }
+  $helper = $helperCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+  # Until the application is rebuilt with the V3 helper, the database copy is still made;
+  # only the row counts and the monthly Excel files are skipped.
+  if (-not $helper) {
+    Write-Warning 'The backup helper (dist\reports\backup-cli.js) is missing: rebuild the application. The database copy is made without row counts and the monthly Excel files are not updated.'
+  }
   $nodeCandidates = @(
     (Join-Path $root 'runtime\node.exe'),
     (Join-Path $root '..\runtime\node.exe')
@@ -176,31 +188,21 @@ try {
     }
     $node = $nodeCommand.Source
   }
-
   $env:DATABASE_URL = $databaseUrl
   $env:CHRISTO_CAFE_ENV_FILE = $environmentPath
-  $exportOutput = & $node $exporter $runDirectory 2>&1
-  if ($LASTEXITCODE -ne 0) {
-    $exportOutput | Write-Error
-    throw 'CSV and Excel exports failed. The dump alone is not being reported as a complete backup.'
-  }
-  $exportResult = ($exportOutput | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
-  if (-not $exportResult.workbookPath -or -not (Test-Path -LiteralPath $exportResult.workbookPath)) {
-    throw 'The export process did not produce the expected Excel workbook.'
+
+  $rowCounts = $null
+  if ($helper) {
+    $countOutput = & $node $helper 'row-counts' 2>&1
+    if ($LASTEXITCODE -ne 0) {
+      throw "Could not count the database rows for the backup manifest: $($countOutput -join ' ')"
+    }
+    $rowCounts = (($countOutput | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json).rowCounts
   }
 
-  $fileEntries = Get-ChildItem -LiteralPath $runDirectory -File -Recurse |
-    Where-Object { $_.Name -ne 'manifest.json' } |
-    ForEach-Object {
-      $relativePath = $_.FullName.Substring($runDirectory.Length).TrimStart('\', '/')
-      [ordered]@{
-        path = $relativePath
-        bytes = $_.Length
-        sha256 = Get-FileSha256 $_.FullName
-      }
-    }
+  $dumpFile = Get-Item -LiteralPath $dumpPath
   $manifest = [ordered]@{
-    formatVersion = 1
+    formatVersion = 2
     reason = $Reason
     shiftId = $ShiftId
     generatedAt = [DateTimeOffset]::UtcNow.ToString('o')
@@ -208,20 +210,70 @@ try {
     timezone = 'Africa/Cairo'
     backupDirectory = (Resolve-Path -LiteralPath $runDirectory).Path
     dumpFormat = 'PostgreSQL custom format'
-    csvDirectory = 'csv'
-    workbook = 'CHRISTO-CAFE-Data.xlsx'
-    rowCounts = $exportResult.rowCounts
-    files = @($fileEntries)
-    unsyncedOfflineRecordsIncluded = $false
-    offlineNote = 'Only records already synchronized to PostgreSQL are included. Browser IndexedDB queues are not read, cleared, or modified.'
+    rowCounts = $rowCounts
+    files = @([ordered]@{ path = 'christo-cafe.dump'; bytes = $dumpFile.Length; sha256 = Get-FileSha256 $dumpPath })
   }
   $manifest | ConvertTo-Json -Depth 8 |
     Set-Content -LiteralPath (Join-Path $runDirectory 'manifest.json') -Encoding UTF8
+  Write-Output "Database backup: $dumpPath"
+
+  # Old database copies: keep everything from the last 14 days, then one per day for six
+  # months, then one per month. Only folders this script created (with a manifest) are removed.
+  $keepAllAfter = [DateTimeOffset]::UtcNow.AddDays(-14)
+  $dailyAfter = [DateTimeOffset]::UtcNow.AddDays(-183)
+  $runs = Get-ChildItem -LiteralPath $databaseDirectory -Directory | ForEach-Object {
+    $runManifestPath = Join-Path $_.FullName 'manifest.json'
+    if (-not (Test-Path -LiteralPath $runManifestPath -PathType Leaf)) { return }
+    try { $runManifest = Get-Content -LiteralPath $runManifestPath -Raw | ConvertFrom-Json } catch { return }
+    if (-not $runManifest.generatedAt -or [string]$runManifest.cairoBusinessDate -notmatch '^\d{4}-\d{2}-\d{2}$') { return }
+    [pscustomobject]@{
+      Path = $_.FullName
+      GeneratedAt = [DateTimeOffset]::Parse([string]$runManifest.generatedAt, [Globalization.CultureInfo]::InvariantCulture)
+      Day = [string]$runManifest.cairoBusinessDate
+    }
+  } | Where-Object { $_ } | Sort-Object GeneratedAt -Descending
+  $seenGroups = @{}
+  foreach ($run in $runs) {
+    if ($run.Path -eq $runDirectory -or $run.GeneratedAt -ge $keepAllAfter) { continue }
+    $group = if ($run.GeneratedAt -ge $dailyAfter) { "day:$($run.Day)" } else { "month:$($run.Day.Substring(0, 7))" }
+    if ($seenGroups.ContainsKey($group)) {
+      Remove-Item -LiteralPath $run.Path -Recurse -Force
+    } else {
+      $seenGroups[$group] = $true
+    }
+  }
+
+  $workbooks = @()
+  if ($helper) {
+    $workbookOutput = & $node $helper 'workbooks' $excelDirectory 2>&1
+    if ($LASTEXITCODE -ne 0) {
+      throw "The database backup was saved, but the monthly Excel file could not be updated: $($workbookOutput -join ' ')"
+    }
+    $workbooks = @((($workbookOutput | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json).files)
+    foreach ($workbook in $workbooks) { Write-Output "Monthly Excel file: $workbook" }
+  }
+
+  # Optional second copy (for example a USB drive or a synced folder): CHRISTO_CAFE_BACKUP_MIRROR_DIR.
+  $mirrorLine = Get-Content -LiteralPath $environmentPath |
+    Where-Object { $_ -match '^\s*CHRISTO_CAFE_BACKUP_MIRROR_DIR\s*=' } | Select-Object -Last 1
+  $mirror = if ($mirrorLine) { ($mirrorLine -split '=', 2)[1].Trim().Trim('"', "'") } else { '' }
+  if ($mirror) {
+    if (Test-Path -LiteralPath $mirror -PathType Container) {
+      $mirrorExcel = Join-Path $mirror 'Excel'
+      $mirrorDatabase = Join-Path $mirror 'Database\latest'
+      New-Item -ItemType Directory -Force -Path $mirrorExcel | Out-Null
+      foreach ($workbook in $workbooks) { Copy-Item -LiteralPath $workbook -Destination $mirrorExcel -Force }
+      if (Test-Path -LiteralPath $mirrorDatabase) { Remove-Item -LiteralPath $mirrorDatabase -Recurse -Force }
+      New-Item -ItemType Directory -Force -Path $mirrorDatabase | Out-Null
+      Copy-Item -Path (Join-Path $runDirectory '*') -Destination $mirrorDatabase -Force
+      Write-Output "Second copy updated: $mirror"
+    } else {
+      Add-Content -LiteralPath (Join-Path $OutputDirectory 'backup-runner.log') `
+        -Value "[$([DateTimeOffset]::UtcNow.ToString('o'))] Second copy skipped: $mirror is not available."
+    }
+  }
 
   Write-Output "Backup completed: $runDirectory"
-  Write-Output "PostgreSQL dump: $dumpPath"
-  Write-Output "Excel workbook: $($exportResult.workbookPath)"
-  Write-Output "CSV exports: $($exportResult.csvDirectory)"
 } catch {
   try {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null

@@ -1,7 +1,7 @@
 import { percentChange, shiftTypeOf, summarizeFinance, emptyFinanceInput } from './finance';
 
 describe('central finance formulas', () => {
-  it('computes gross profit only on costed revenue and nets operating expenses', () => {
+  it('counts every sale in gross profit (uncosted lines cost 0) and nets operating expenses', () => {
     const summary = summarizeFinance({
       ...emptyFinanceInput(),
       salesCount: 4,
@@ -16,9 +16,9 @@ describe('central finance formulas', () => {
     expect(summary.averageOrderMinor).toBe(2_500);
     expect(summary.uncostedRevenueMinor).toBe(4_000);
     expect(summary.costComplete).toBe(false);
-    expect(summary.grossProfitMinor).toBe(3_500);
-    expect(summary.grossMarginPercent).toBe(58.3);
-    expect(summary.netOperatingMinor).toBe(2_500);
+    expect(summary.grossProfitMinor).toBe(7_500);
+    expect(summary.grossMarginPercent).toBe(75);
+    expect(summary.netOperatingMinor).toBe(6_500);
     // Stock purchases are reported but never subtracted (they reach profit through COGS).
     expect(summary.netOperatingMinor).toBe(summary.grossProfitMinor - summary.expensesMinor);
     expect(summary.expenseToSalesPercent).toBe(10);

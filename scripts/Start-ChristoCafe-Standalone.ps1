@@ -49,6 +49,10 @@ function Test-WebReady([string]$Url) {
 }
 
 function Open-ApplicationInChrome([string]$Url) {
+  # Google Chrome if it is installed, otherwise Microsoft Edge (always present on
+  # Windows 10/11). --app opens the system in its own window without tabs or an
+  # address bar, like a desktop program. Closing that window does not stop the
+  # local servers; the shortcut simply opens it again.
   $chrome = Get-Command chrome.exe -ErrorAction SilentlyContinue
   $candidates = @(
     $(if ($chrome) { $chrome.Source }),
@@ -56,13 +60,19 @@ function Open-ApplicationInChrome([string]$Url) {
     $(if (${env:ProgramFiles(x86)}) {
         Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'
       }),
-    (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'),
+    $(if (${env:ProgramFiles(x86)}) {
+        Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+      }),
+    (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe')
   ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } |
     Select-Object -Unique
   if (-not $candidates) {
-    throw 'Google Chrome was not found. Install Chrome, then run the CHRISTO CAFE shortcut again.'
+    # No known browser: let Windows open the address with the default browser.
+    Start-Process -FilePath $Url
+    return
   }
-  Start-Process -FilePath $candidates[0] -ArgumentList @('--new-window', $Url)
+  Start-Process -FilePath @($candidates)[0] -ArgumentList @("--app=$Url", '--start-maximized')
 }
 
 function Format-PortOwner([object]$Process) {
@@ -125,6 +135,15 @@ try {
   }
 
   $postgresService = Get-Service -Name $state.postgresServiceName -ErrorAction Stop
+  # Right after Windows starts (the Startup shortcut), the automatic PostgreSQL
+  # service may still be starting: give it time before trying to start it,
+  # because starting a service needs administrator rights.
+  $deadline = (Get-Date).AddSeconds(120)
+  while ($postgresService.Status -ne 'Running' -and (Get-Date) -lt $deadline) {
+    if ($postgresService.Status -eq 'Stopped' -and $postgresService.StartType -ne 'Automatic') { break }
+    Start-Sleep -Seconds 2
+    $postgresService = Get-Service -Name $state.postgresServiceName
+  }
   if ($postgresService.Status -ne 'Running') {
     Start-Service -Name $state.postgresServiceName
     $deadline = (Get-Date).AddSeconds(90)

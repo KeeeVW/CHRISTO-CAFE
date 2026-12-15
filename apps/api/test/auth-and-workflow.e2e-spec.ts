@@ -297,14 +297,16 @@ describe('CHRISTO CAFE API (integration, isolated test database)', () => {
       }] }).expect(201);
       expect(sale.body.results[0]).toMatchObject({ status: 'SYNCED', receiptNumber: 1 });
 
-      const stalePrice = await post('/api/sync').set('Cookie', cashierCookie).send({ events: [{
+      // V3: the charged price is always recorded (price differences are audited, see v3 tests);
+      // a sale is refused only when it cannot be recorded at all, e.g. an unknown product.
+      const unknownProduct = await post('/api/sync').set('Cookie', cashierCookie).send({ events: [{
         eventId: randomUUID(), actorId: cashier.id, type: 'SALE', occurredAt: new Date().toISOString(),
         payload: {
           id: randomUUID(), shiftId, orderType: 'TAKEAWAY', paymentMethod: 'CASH',
-          lines: [{ productId: product.body.id, quantity: '1', cachedUnitPriceMinor: 1 }],
+          lines: [{ productId: randomUUID(), quantity: '1', cachedUnitPriceMinor: 1 }],
         },
       }] }).expect(201);
-      expect(stalePrice.body.results[0].status).toBe('CONFLICT');
+      expect(unknownProduct.body.results[0]).toMatchObject({ status: 'CONFLICT', message: 'A product in this sale was not found' });
 
       const sales = await http().get(`/api/sales?shiftId=${shiftId}`).set('Cookie', cashierCookie).expect(200);
       expect(sales.body).toHaveLength(1);

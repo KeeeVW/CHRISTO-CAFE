@@ -37,10 +37,10 @@ The app is now opened at `http://localhost:5800`. Browsers keep offline data per
 - For a source checkout, install Node.js 24.19.0, pnpm 12.14.0, local dependencies, run `scripts\Setup-ChristoCafe.ps1`, and build once (`corepack pnpm build`) before starting. Logs: `%LOCALAPPDATA%\ChristoCafe\logs\launcher.log`, `api*.log`, `web*.log`.
 - For an installed package, use its bundled runtime and scripts. Do not move `C:\CHRISTO-CAFE` after creating the desktop shortcut.
 
-## Login is unavailable offline
+## Login is unavailable
 
-- The local database and the account must be provisioned before offline use.
-- If local offline sign-in is used, that account must have completed the application's required online/local credential setup previously. Check the local account state and offline credential storage before changing authentication settings.
+- Sign-in needs the local server (API and database) running; there is no offline sign-in since V3. Start the app and run the health check first.
+- An administrator who was idle for 10 minutes is signed out on purpose; sign in again.
 - Do not disable authorization checks or share an administrator password to work around an account problem.
 - Confirm Windows date/time and use the exact account credentials. Have an administrator review the account if it is inactive or its password is unknown.
 

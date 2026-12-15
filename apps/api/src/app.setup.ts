@@ -23,6 +23,9 @@ export function configureApp(app: INestApplication, webOrigin: string): void {
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type'],
   });
+  // Receipts are sent to the printer as images (up to about 600 KB as JSON).
+  (app as INestApplication & { useBodyParser?: (type: string, options: { limit: string }) => void })
+    .useBodyParser?.('json', { limit: '1mb' });
   app.use(cookieParser());
   // The application is served over plain HTTP on the local computer, so HTTPS-only
   // headers (HSTS, upgrade-insecure-requests) are disabled. Enable them behind a

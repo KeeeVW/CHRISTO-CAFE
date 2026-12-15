@@ -46,14 +46,21 @@ function Convert-SecureStringToPlainText([Security.SecureString]$Value) {
   }
 }
 
-function Read-ConfirmedPassword([string]$Label) {
-  $first = Read-Host "$Label (12 characters minimum)" -AsSecureString
-  $second = Read-Host "Confirm $Label" -AsSecureString
-  $firstText = Convert-SecureStringToPlainText $first
-  $secondText = Convert-SecureStringToPlainText $second
-  if ($firstText.Length -lt 12) { throw "$Label must contain at least 12 characters." }
-  if ($firstText -cne $secondText) { throw "$Label entries did not match." }
-  return $firstText
+function Read-ConfirmedPassword([string]$Label, [int]$MinimumLength = 12) {
+  # Asks again (instead of stopping the installation) when the entries are too short or differ.
+  while ($true) {
+    $first = Read-Host "$Label ($MinimumLength characters minimum)" -AsSecureString
+    $second = Read-Host "Confirm $Label" -AsSecureString
+    $firstText = Convert-SecureStringToPlainText $first
+    $secondText = Convert-SecureStringToPlainText $second
+    if ($firstText.Length -lt $MinimumLength) {
+      Write-Host "Too short: use at least $MinimumLength characters. Try again." -ForegroundColor Yellow
+    } elseif ($firstText -cne $secondText) {
+      Write-Host 'The two entries did not match. Try again.' -ForegroundColor Yellow
+    } else {
+      return $firstText
+    }
+  }
 }
 
 function Test-IsAdministrator {
@@ -175,10 +182,32 @@ try {
   New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
   Set-PrivateDirectoryPermissions $programDataRoot
   Add-Content -LiteralPath $logPath -Value "[$(Get-Date -Format o)] Starting standalone installation."
+  Write-Host ''
+  Write-Host 'Choose a password for the database administrator (postgres).' -ForegroundColor Cyan
+  Write-Host 'Write it down and keep it safe: it is needed only to check or restore backups.'
+  $postgresPasswordText = $null
+  while (-not $postgresPasswordText) {
+    $candidate = Read-ConfirmedPassword 'Database (postgres) password' 8
+    if ($candidate -match '["\s\\]') {
+      Write-Host 'Do not use spaces, \ or " in this password.' -ForegroundColor Yellow
+    } else {
+      $postgresPasswordText = $candidate
+    }
+  }
+  Write-Host 'Installing the database (PostgreSQL 16). This takes a few minutes; do not close this window...' -ForegroundColor Cyan
   $postgresInstaller = Join-Path $packageRoot 'runtime\postgresql-16.15-5-windows-x64.exe'
-  $installerProcess = Start-Process -FilePath $postgresInstaller -Wait -PassThru
+  $installerProcess = Start-Process -FilePath $postgresInstaller -Wait -PassThru -ArgumentList @(
+    '--mode', 'unattended',
+    '--unattendedmodeui', 'minimal',
+    '--superpassword', "`"$postgresPasswordText`"",
+    '--serverport', '5432',
+    '--servicename', 'postgresql-x64-16',
+    '--prefix', "`"$(Join-Path $env:ProgramFiles 'PostgreSQL\16')`"",
+    '--datadir', "`"$(Join-Path $env:ProgramFiles 'PostgreSQL\16\data')`"",
+    '--disable-components', 'pgAdmin,stackbuilder'
+  )
   if ($installerProcess.ExitCode -ne 0) {
-    throw "The PostgreSQL installer exited with code $($installerProcess.ExitCode). Review its message and retry."
+    throw "The PostgreSQL installer exited with code $($installerProcess.ExitCode). Its log is %TEMP%\install-postgresql.log (also look for bitrock_installer*.log in %TEMP%)."
   }
 
   $postgresServiceName = 'postgresql-x64-16'
@@ -209,8 +238,7 @@ try {
     throw 'The local PostgreSQL service did not start.'
   }
 
-  $postgresAdminPassword = Read-Host 'Enter the PostgreSQL postgres password you chose in its installer' -AsSecureString
-  $env:PGPASSWORD = Convert-SecureStringToPlainText $postgresAdminPassword
+  $env:PGPASSWORD = $postgresPasswordText
   $psqlArguments = @('-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1')
   & $psql @psqlArguments -tA -c 'SELECT 1'
   if ($LASTEXITCODE -ne 0) { throw 'Could not authenticate to the new local PostgreSQL service. No application database was created.' }
@@ -223,9 +251,12 @@ try {
     throw 'The database christo_cafe or role christo already exists. Setup stopped without overwriting it.'
   }
 
-  $adminPassword = Read-ConfirmedPassword 'Initial administrator password'
-  $morningPassword = Read-ConfirmedPassword 'Initial morning cashier password'
-  $nightPassword = Read-ConfirmedPassword 'Initial night cashier password'
+  Write-Host ''
+  Write-Host 'Now choose the passwords for signing in to CHRISTO CAFE.' -ForegroundColor Cyan
+  Write-Host 'Accounts: admin (administrator), morning and night (cashiers).'
+  $adminPassword = Read-ConfirmedPassword 'Password for admin'
+  $morningPassword = Read-ConfirmedPassword 'Password for morning'
+  $nightPassword = Read-ConfirmedPassword 'Password for night'
   $randomBytes = New-Object byte[] 32
   $randomGenerator = [Security.Cryptography.RandomNumberGenerator]::Create()
   $randomGenerator.GetBytes($randomBytes)
@@ -278,24 +309,45 @@ COOKIE_SECURE=false
   $bootstrap = Join-Path $packageRoot 'app\dist\scripts\bootstrap-admin.js'
   & $node $bootstrap
   if ($LASTEXITCODE -ne 0) { throw 'Initial account creation failed. Existing records were not reset.' }
+
+  # Products and prices from the development computer (export-products-for-cafe.bat
+  # puts them in <package>\transfer\products.json). Nothing else is copied.
+  $catalogFile = Join-Path $packageRoot 'transfer\products.json'
+  if (Test-Path -LiteralPath $catalogFile -PathType Leaf) {
+    Push-Location (Join-Path $packageRoot 'app')
+    try {
+      $catalogOutput = & $node (Join-Path $packageRoot 'app\scripts\catalog-transfer.cjs') import $catalogFile 2>&1
+      if ($LASTEXITCODE -ne 0) { throw "The accounts were created, but the products could not be added: $($catalogOutput -join ' ')" }
+    } finally {
+      Pop-Location
+    }
+    $catalogCounts = ($catalogOutput | Where-Object { "$_" -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
+    Add-Content -LiteralPath $logPath -Value "[$(Get-Date -Format o)] Products imported: $($catalogCounts.products) in $($catalogCounts.categories) categories."
+    Write-Host "Products added: $($catalogCounts.products) in $($catalogCounts.categories) categories." -ForegroundColor Green
+  } else {
+    Write-Host 'No products file (transfer\products.json) was found: the menu starts empty.' -ForegroundColor Yellow
+  }
   Remove-Item Env:\BOOTSTRAP_ADMIN_PASSWORD, Env:\BOOTSTRAP_MORNING_PASSWORD, Env:\BOOTSTRAP_NIGHT_PASSWORD -ErrorAction SilentlyContinue
   Remove-Item Env:\PGPASSWORD, Env:\DATABASE_URL, Env:\CHRISTO_CAFE_ENV_FILE -ErrorAction SilentlyContinue
   $adminPassword = $null
   $morningPassword = $null
   $nightPassword = $null
   $applicationPassword = $null
+  $postgresPasswordText = $null
 
   New-Item -ItemType Directory -Path 'C:\CHRISTO-CAFE-Backups' -Force | Out-Null
+  # Desktop shortcuts plus the Windows Startup shortcut (opens the system at sign-in).
   & (Join-Path $packageRoot 'scripts\Create-ChristoCafeDesktopShortcut.ps1')
   Add-Content -LiteralPath $logPath -Value "[$(Get-Date -Format o)] Standalone installation completed."
-  $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  Start-Process -FilePath $powershell -ArgumentList @(
-    '-NoProfile',
-    '-ExecutionPolicy', 'Bypass',
-    '-WindowStyle', 'Hidden',
-    '-File', "`"$(Join-Path $packageRoot 'scripts\Start-ChristoCafe-Standalone.ps1')`""
-  ) -ErrorAction Stop
-  Write-Host 'Installation completed. Use the CHRISTO CAFE desktop shortcut to start the application.'
+  # Open the Desktop shortcut through Explorer so the servers run as the normal
+  # (non-administrator) Windows user, exactly as they will after every restart;
+  # otherwise the Stop shortcut could not stop them later.
+  $desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'CHRISTO CAFE.lnk'
+  Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList "`"$desktopShortcut`"" -ErrorAction Stop
+  Write-Host ''
+  Write-Host 'Installation completed. CHRISTO CAFE is opening now.' -ForegroundColor Green
+  Write-Host 'From now on it opens by itself when Windows starts, or from the CHRISTO CAFE shortcut on the Desktop.'
+  Read-Host 'Press Enter to close this window'
 } catch {
   Show-InstallError $_.Exception.Message
   exit 1

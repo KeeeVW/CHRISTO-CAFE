@@ -127,10 +127,17 @@ export type ShiftSummary = {
   closedBy: { id: string; username: string; displayName: string } | null;
   finance: Partial<FinanceSummary> & { salesCount: number; revenueMinor: number; averageOrderMinor: number };
   payments: Array<{ method: string; orders: number; revenueMinor: number }>;
+  /** Expected cash in the drawer and expected InstaPay. */
+  cash?: import('./records').CashReconciliation;
+  openBills?: number;
+  expenses?: Array<{
+    id: string; occurredAt: string; description: string; category: string | null;
+    paymentMethod: 'CASH' | 'INSTAPAY' | null; amountMinor: number; recordedBy: string;
+  }>;
   topProducts: Array<{ productId: string; name: string; quantity: number; revenueMinor: number }>;
   receipts: Array<{
     id: string; receiptNumber: number; occurredAt: string; paymentMethod: string | null; orderType: string;
-    customerName: string | null; totalMinor: number; cashier: string;
+    customerName: string | null; tableNumber?: number | null; totalMinor: number; cashier: string;
     lines: Array<{ id: string; productName: string; optionName: string | null; quantity: number; unitPriceMinor: number; lineTotalMinor: number }>;
   }>;
   activity: Array<{

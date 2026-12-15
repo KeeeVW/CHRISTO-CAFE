@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Download, Printer } from 'lucide-react';
+import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   Badge,
   Button,
   Card,
   DataTable,
   ErrorMessage,
+  Input,
   KpiCard,
   PageTitle,
   SectionTitle,
@@ -38,10 +39,10 @@ export const FORMULAS: Array<{ key: keyof FinanceSummary; label: string; formula
   { key: 'salesCount', label: 'Orders', formula: 'Number of completed receipts' },
   { key: 'averageOrderMinor', label: 'Average order value', formula: 'Total sales ÷ orders' },
   { key: 'costedRevenueMinor', label: 'Sales with known cost', formula: 'Sales of lines whose cost was known when sold (recipe or stock item)' },
-  { key: 'uncostedRevenueMinor', label: 'Sales without cost data', formula: 'Total sales − sales with known cost (not counted as profit)' },
-  { key: 'cogsMinor', label: 'Cost of goods sold', formula: 'Ingredient / stock cost recorded on each sold line' },
-  { key: 'grossProfitMinor', label: 'Gross profit', formula: 'Sales with known cost − cost of goods sold' },
-  { key: 'grossMarginPercent', label: 'Gross margin', formula: 'Gross profit ÷ sales with known cost' },
+  { key: 'uncostedRevenueMinor', label: 'Sales without cost data', formula: 'Total sales − sales with known cost (counted in profit at the price sold, with cost 0)' },
+  { key: 'cogsMinor', label: 'Cost of goods sold', formula: 'Ingredient / stock cost recorded on each sold line (0 for a product without a cost)' },
+  { key: 'grossProfitMinor', label: 'Gross profit', formula: 'Total sales − cost of goods sold' },
+  { key: 'grossMarginPercent', label: 'Gross margin', formula: 'Gross profit ÷ total sales' },
   { key: 'expensesMinor', label: 'Operating expenses', formula: 'Sum of non-deleted expenses dated in the period' },
   { key: 'netOperatingMinor', label: 'Net operating result', formula: 'Gross profit − operating expenses' },
   { key: 'purchasesMinor', label: 'Stock purchases', formula: 'Stock received (quantity × unit cost). Shown separately: stock reaches profit through cost of goods sold, so it is never subtracted again' },
@@ -153,6 +154,52 @@ function downloadCsv(filename: string, text: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
+// ---------------------------------------------------------------- monthly Excel file
+
+/** Downloads the Arabic monthly workbook (the same file the backups keep in the Excel folder). */
+function MonthlyWorkbookCard() {
+  const [month, setMonth] = useState(() => businessToday().slice(0, 7));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function download(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/admin/reports/monthly-workbook?month=${encodeURIComponent(month)}`, { credentials: 'include' });
+      if (!response.ok || response.headers.get('x-christo-cafe-proxy') === 'api-unreachable') {
+        const payload = await response.json().catch(() => null) as { message?: string } | null;
+        throw new Error(payload?.message ?? `The file could not be created (${response.status})`);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `CHRISTO-CAFE-${month}.xlsx`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The file could not be created');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Card className="no-print mb-5 flex flex-wrap items-end gap-3 p-4">
+      <div className="min-w-[240px] flex-1">
+        <h2 className="flex items-center gap-2 text-sm font-semibold"><FileSpreadsheet size={16} className="text-cafe-leaf" /> Monthly Excel file (Arabic)</h2>
+        <p className="mt-1 text-xs text-cafe-muted">
+          One workbook per month (day 1, 08:00 until day 1 of the next month, 08:00): summary, every day, products sold, all expenses,
+          shifts with the expected drawer, every receipt, purchases and stock. Backups also keep an up-to-date copy in the Excel folder.
+        </p>
+        {error && <div className="mt-2"><ErrorMessage>{error}</ErrorMessage></div>}
+      </div>
+      <Input type="month" aria-label="Month" value={month} max={businessToday().slice(0, 7)} onChange={(event) => setMonth(event.target.value)} className="w-44" />
+      <Button onClick={() => void download()} disabled={busy || !month}><Download size={16} /> {busy ? 'Preparing…' : 'Download Excel'}</Button>
+    </Card>
+  );
+}
+
 // ---------------------------------------------------------------- page
 
 export function ReportsPage() {
@@ -203,6 +250,8 @@ export function ReportsPage() {
           </div>
         )}
       />
+
+      <MonthlyWorkbookCard />
 
       <Card className="no-print mb-5 space-y-3 p-4">
         <PeriodFilter value={period} onChange={setPeriod} />
@@ -329,15 +378,9 @@ function FinancialSection({ report }: { report: AnalyticsReport }) {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard label="Total sales" value={money(summary.revenueMinor)} change={kpi('revenueMinor')} />
         <KpiCard label="Orders" value={summary.salesCount.toLocaleString('en-US')} change={kpi('salesCount', false)} detail={`Average order ${money(summary.averageOrderMinor)}`} />
-        <KpiCard label="Gross profit" value={money(summary.grossProfitMinor)} tone={summary.grossProfitMinor < 0 ? 'negative' : 'positive'} change={kpi('grossProfitMinor')} detail={`Margin ${percentText(summary.grossMarginPercent)}${summary.costComplete ? '' : ' on costed sales'}`} />
+        <KpiCard label="Gross profit" value={money(summary.grossProfitMinor)} tone={summary.grossProfitMinor < 0 ? 'negative' : 'positive'} change={kpi('grossProfitMinor')} detail={`Margin ${percentText(summary.grossMarginPercent)}`} />
         <KpiCard label="Net operating result" value={money(summary.netOperatingMinor)} tone={summary.netOperatingMinor < 0 ? 'negative' : 'positive'} change={kpi('netOperatingMinor')} detail="Gross profit − expenses" />
       </div>
-      {!summary.costComplete && (
-        <div role="status" className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-          <span>{money(summary.uncostedRevenueMinor)} of sales ({percentText(summary.costCoveragePercent === null ? null : 100 - summary.costCoveragePercent)}) came from {report.rankings.missingCostProducts.length} product(s) without recipe or stock cost. That revenue is excluded from gross profit — add recipes in Products to include it. No costs are estimated.</span>
-        </div>
-      )}
       <Card className="mt-3 overflow-hidden">
         <DataTable minWidth={760}>
           <thead>
@@ -390,7 +433,7 @@ function CategoryTable({ report }: { report: AnalyticsReport }) {
                 <td className="text-end">{category.quantity.toLocaleString('en-US')}</td>
                 <td className="text-end font-semibold">{money(category.revenueMinor)}</td>
                 <td className="text-end">{percentText((category.revenueMinor / total) * 100)}</td>
-                <td className="text-end">{category.grossProfitMinor === null ? '—' : money(category.grossProfitMinor)}{!category.costComplete && <span className="block text-[10px] text-amber-700">partial cost</span>}</td>
+                <td className="text-end">{category.grossProfitMinor === null ? '—' : money(category.grossProfitMinor)}</td>
                 <td className="text-end">{percentText(category.grossMarginPercent)}</td>
               </tr>
             ))}
@@ -419,7 +462,7 @@ function ProductSection({ report }: { report: AnalyticsReport }) {
           <RankingList rows={rankings.bestSellers.map((row) => ({ key: row.productId, name: row.name, value: row.quantity }))} format={(value) => `${value.toLocaleString('en-US')} sold`} emptyText="No sales" />
         </Card>
         <Card className="p-4"><h3 className="mb-3 text-sm font-semibold">Most profitable</h3>
-          <RankingList rows={rankings.mostProfitable.map((row) => ({ key: row.productId, name: row.name, value: row.grossProfitMinor ?? 0 }))} format={money} emptyText="No costed sales" />
+          <RankingList rows={rankings.mostProfitable.map((row) => ({ key: row.productId, name: row.name, value: row.grossProfitMinor ?? 0 }))} format={money} emptyText="No sales" />
         </Card>
         <Card className="p-4"><h3 className="mb-3 text-sm font-semibold">Slow sellers</h3>
           <RankingList rows={rankings.slowSellers.map((row) => ({ key: row.productId, name: row.name, value: row.quantity }))} format={(value) => `${value.toLocaleString('en-US')} sold`} emptyText="No sales" />
@@ -430,11 +473,11 @@ function ProductSection({ report }: { report: AnalyticsReport }) {
         </Card>
       </div>
       {rankings.missingCostProducts.length > 0 && (
-        <Card className="mb-4 border-amber-200 p-4">
-          <h3 className="text-sm font-semibold text-amber-900">Products sold without cost data</h3>
-          <p className="mb-2 text-xs text-cafe-muted">These sales are not counted in gross profit until a recipe or stock item is linked.</p>
+        <Card className="mb-4 p-4">
+          <h3 className="text-sm font-semibold">Products sold without a cost</h3>
+          <p className="mb-2 text-xs text-cafe-muted">Their sales count in gross profit at the full price sold (cost 0). Add a recipe or stock link only if you want their cost subtracted.</p>
           <ul className="flex flex-wrap gap-2 text-xs">
-            {rankings.missingCostProducts.map((row) => <li key={row.productId} className="rounded-lg bg-amber-50 px-2.5 py-1"><bdi>{row.name}</bdi> · {money(row.uncostedRevenueMinor)}</li>)}
+            {rankings.missingCostProducts.map((row) => <li key={row.productId} className="rounded-lg bg-cafe-cream px-2.5 py-1"><bdi>{row.name}</bdi> · {money(row.uncostedRevenueMinor)}</li>)}
           </ul>
         </Card>
       )}
@@ -447,12 +490,12 @@ function ProductSection({ report }: { report: AnalyticsReport }) {
           <tbody>
             {rows.map((product) => (
               <tr key={product.productId}>
-                <td><bdi className="font-medium">{product.name}</bdi>{!product.costComplete && <Badge tone="warning">{product.costedRevenueMinor ? 'Partial cost' : 'No cost'}</Badge>}</td>
+                <td><bdi className="font-medium">{product.name}</bdi></td>
                 <td><bdi>{product.categoryName ?? 'Uncategorized'}</bdi></td>
                 <td className="text-end">{product.quantity.toLocaleString('en-US')}</td>
                 <td className="text-end">{product.orders}</td>
                 <td className="text-end font-semibold">{money(product.revenueMinor)}</td>
-                <td className="text-end">{product.costedRevenueMinor ? money(product.cogsMinor) : '—'}</td>
+                <td className="text-end">{money(product.cogsMinor)}</td>
                 <td className="text-end">{product.grossProfitMinor === null ? '—' : money(product.grossProfitMinor)}</td>
                 <td className="text-end">{percentText(product.grossMarginPercent)}</td>
               </tr>

@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Printer, X } from 'lucide-react';
+import type { AppSettings } from '@christo-cafe/contracts';
+import { api } from '../lib/api';
+import { businessQueryKeys } from '../lib/business-query-cache';
 import { dateTime, money, numberText } from '../lib/format';
 import { getReceiptPrintMode } from '../lib/receipt-print-mode';
-import { localDb, type LocalSale } from '../lib/offline-db';
+import { printReceiptDirect, receiptCashier, receiptNumberLabel } from '../lib/receipt-printing';
+import type { SaleRecord } from '../lib/records';
 import { Button, ErrorMessage, Field, Select } from './ui';
-import { t } from '../lib/i18n';
+import { t, tError } from '../lib/i18n';
 
 type ReceiptWidth = '58' | '80';
 
@@ -16,40 +21,30 @@ export function ReceiptDialog({
   sale,
   onClose,
   purpose = 'history',
+  initialError = null,
 }: {
-  sale: LocalSale;
+  sale: SaleRecord;
   onClose: () => void;
   purpose?: 'sale-complete' | 'history';
+  /** Shown when the automatic print after a sale failed. */
+  initialError?: string | null;
 }) {
   const [width, setWidth] = useState<ReceiptWidth>(readReceiptWidth);
   const [printing, setPrinting] = useState(false);
-  const [cashier, setCashier] = useState({
-    name: sale.cashierName ?? '',
-    username: sale.cashierUsername ?? '',
-  });
-  const [shiftNumber, setShiftNumber] = useState(sale.shiftNumber);
-  const [error, setError] = useState<string | null>(null);
+  const cashier = receiptCashier(sale);
+  const [error, setError] = useState<string | null>(initialError);
   const [printMessage, setPrintMessage] = useState<string | null>(null);
   const printingRef = useRef(false);
   const printMode = getReceiptPrintMode(window.localStorage);
-
-  useEffect(() => {
-    let mounted = true;
-    void Promise.all([
-      localDb.shifts.get(sale.shiftId),
-      localDb.offlineUsers.get(sale.userId),
-    ]).then(([shift, user]) => {
-      if (!mounted) return;
-      setShiftNumber((current) => current ?? shift?.shiftNumber);
-      setCashier((current) => ({
-        name: current.name || user?.displayName || shift?.displayName || '',
-        username: current.username || user?.username || '',
-      }));
-    }).catch((cause: unknown) => {
-      console.warn('Could not load saved receipt details from this device.', cause);
-    });
-    return () => { mounted = false; };
-  }, [sale.id, sale.shiftId, sale.userId]);
+  const settings = useQuery({
+    queryKey: businessQueryKeys.settings,
+    queryFn: () => api<AppSettings>('/settings'),
+    staleTime: 60_000,
+  });
+  // Direct printing: an administrator chose the receipt printer in Settings.
+  const directPrinter = settings.data?.receiptPrinterName ?? null;
+  const [useWindowsDialog, setUseWindowsDialog] = useState(false);
+  const direct = Boolean(directPrinter) && !useWindowsDialog;
 
   function changeWidth(value: string): void {
     if (value !== '58' && value !== '80') return;
@@ -57,7 +52,31 @@ export function ReceiptDialog({
     window.localStorage.setItem('christo-cafe-receipt-width', value);
   }
 
+  async function printDirect(): Promise<void> {
+    if (printingRef.current || !settings.data) return;
+    printingRef.current = true;
+    setPrinting(true);
+    setError(null);
+    setPrintMessage(null);
+    try {
+      // The cash drawer opens only for a sale that was just completed (never for a reprint).
+      await printReceiptDirect(sale, settings.data, purpose === 'sale-complete');
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error
+        ? t('The receipt was not printed: {message}', { message: tError(cause.message) })
+        : t('The receipt was not printed.'));
+    } finally {
+      printingRef.current = false;
+      setPrinting(false);
+    }
+  }
+
   function printReceipt(): void {
+    if (direct) {
+      void printDirect();
+      return;
+    }
     if (printingRef.current) return;
     printingRef.current = true;
     setPrinting(true);
@@ -82,17 +101,7 @@ export function ReceiptDialog({
     }
   }
 
-  const shiftLabel = shiftNumber
-    ? t('Shift {number}', { number: shiftNumber })
-    : sale.shiftName ?? t('Shift number pending sync');
-  const receiptNumber = sale.receiptNumber === undefined
-    ? `${shiftLabel} — ${t('Receipt #P{number} (offline provisional)', { number: sale.provisionalReceiptNumber ?? '—' })}`
-    : `${shiftLabel} — ${t('Receipt #{number}', { number: sale.receiptNumber })}${
-        sale.provisionalReceiptNumber !== undefined
-        && sale.provisionalReceiptNumber !== sale.receiptNumber
-          ? ` (${t('offline provisional #{number}', { number: sale.provisionalReceiptNumber })})`
-          : ''
-      }`;
+  const receiptNumber = receiptNumberLabel(sale);
   const receiptClass = `receipt-content receipt-width-${width}`;
 
   return (
@@ -101,14 +110,14 @@ export function ReceiptDialog({
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-              {sale.syncState === 'SYNCED' ? t('Sale synchronized') : t('Sale saved on this device')}
+              {t('Sale saved')}
             </div>
             <h2 id="receipt-title" className="mt-1 font-display text-xl font-semibold">
               {purpose === 'sale-complete' ? t('Sale completed') : t('Receipt preview')}
             </h2>
             <p className="mt-1 text-xs text-cafe-muted">
               {purpose === 'sale-complete'
-                ? t('The sale is saved on this device. Printing uses this receipt and will not create another sale.')
+                ? t('The sale is saved in the accounts. Printing uses this receipt and will not create another sale.')
                 : t('Reprinting uses this saved sale; it will not create another receipt.')}
             </p>
           </div>
@@ -124,6 +133,13 @@ export function ReceiptDialog({
           />
         </div>
 
+        {direct ? (
+          <p className="mb-4 text-xs text-cafe-muted">
+            {purpose === 'sale-complete' && settings.data?.openDrawerOnSale
+              ? t('Print sends the receipt straight to {printer} and opens the cash drawer.', { printer: directPrinter ?? '' })
+              : t('Print sends the receipt straight to {printer}.', { printer: directPrinter ?? '' })}
+          </p>
+        ) : (
         <div className="mb-4 flex flex-wrap items-end gap-3">
           <Field label={t('Receipt paper width')}>
             <Select aria-label={t('Receipt paper width')} value={width} onChange={(event) => changeWidth(event.target.value)}>
@@ -137,8 +153,16 @@ export function ReceiptDialog({
               : t('The print dialog opens. Select the Xprinter queue; the saved receipt width is used for printing and PDF export.')}
           </span>
         </div>
+        )}
         {error && <div className="mb-3"><ErrorMessage>{error}</ErrorMessage></div>}
         {printMessage && <p role="status" aria-live="polite" className="mb-3 text-xs text-cafe-muted">{printMessage}</p>}
+        {direct && error && (
+          <p className="mb-3 text-xs">
+            <button type="button" className="font-semibold text-cafe-leaf underline" onClick={() => { setUseWindowsDialog(true); setError(null); }}>
+              {t('Use the Windows print window instead')}
+            </button>
+          </p>
+        )}
         <div className="flex justify-end gap-2">
           {purpose === 'sale-complete' ? (
             <>
@@ -176,7 +200,7 @@ function ReceiptContent({
   cashier,
 }: {
   className: string;
-  sale: LocalSale;
+  sale: SaleRecord;
   receiptNumber: string;
   cashier: { name: string; username: string };
 }) {
@@ -191,6 +215,8 @@ function ReceiptContent({
         <ReceiptDetail label={t('Receipt')} value={receiptNumber} strong />
         <ReceiptDetail label={t('Cashier')} value={`${cashier.name || '—'}${cashier.username ? ` (${cashier.username})` : ''}`} />
         <ReceiptDetail label={t('Date & time')} value={dateTime(sale.occurredAt)} />
+        <ReceiptDetail label={t('Order type')} value={sale.orderType === 'TAKEAWAY' ? t('Takeaway') : t('Dine-in')} />
+        {sale.tableNumber ? <ReceiptDetail label={t('Table')} value={numberText(sale.tableNumber)} strong /> : null}
         {sale.customerName?.trim() && (
           <div className="break-words font-bold">
             <div>{t('Invoice / Customer Name')}:</div>

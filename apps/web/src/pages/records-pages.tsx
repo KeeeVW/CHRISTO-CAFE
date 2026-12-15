@@ -21,274 +21,40 @@ import {
 import { PeriodFilter } from '../components/period-filter';
 import { ReceiptDialog } from '../components/receipt-dialog';
 import { ShiftReportDialog } from '../components/shift-report-dialog';
-import { api, ApiError } from '../lib/api';
-import { isServerReachable } from '../lib/connectivity';
+import { DrawerReconciliation } from '../components/pos-dialogs';
+import { api } from '../lib/api';
 import { rangeFor, shiftTypeOf, type PeriodSelection, type ShiftSummary, type ShiftType } from '../lib/analytics';
 import { businessDate, businessToday, dateOnly, dateTime, money, numberText, timeOnly } from '../lib/format';
 import { t, tError } from '../lib/i18n';
-import { localDb, type LocalSale, type LocalShift, type OutboxEntry } from '../lib/offline-db';
+import { remoteSaleToRecord, type RemoteSale, type SaleRecord } from '../lib/records';
 
-type RemoteSale = Omit<LocalSale, 'lines' | 'syncState'> & {
-  user?: { displayName: string; username: string };
-  shift?: { shiftNumber: number; shiftName: string };
-  lines: Array<{
-    id: string;
-    productId: string;
-    productNameSnapshot: string;
-    optionId?: string | null;
-    optionNameSnapshot: string | null;
-    quantity: string;
-    unitPriceMinor: number;
-    lineTotalMinor: number;
-  }>;
-};
-
-type SalesFilter = {
-  shiftId?: string;
-  from?: string;
-  to?: string;
-  search?: string;
-};
-
-export async function loadSales(
-  userId: string,
-  role: string,
-  filter: SalesFilter = {},
-): Promise<LocalSale[]> {
-  const local = await localDb.sales.toArray();
-  const localForUser = local.filter((sale) =>
-    (role === 'ADMIN' || sale.userId === userId)
-    && (!filter.shiftId || sale.shiftId === filter.shiftId)
-    && (!filter.from || sale.occurredAt >= filter.from)
-    && (!filter.to || sale.occurredAt < filter.to)
-    && (!filter.search
-      || sale.id.toLowerCase() === filter.search.toLowerCase()
-      || (filter.shiftId
-        && String(sale.receiptNumber ?? sale.provisionalReceiptNumber) === filter.search)),
-  );
-  if (!isServerReachable()) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
-  try {
-    const params = new URLSearchParams();
-    if (filter.shiftId) params.set('shiftId', filter.shiftId);
-    if (filter.from) params.set('from', filter.from);
-    if (filter.to) params.set('to', filter.to);
-    if (filter.search) params.set('search', filter.search);
-    const remote = await api<RemoteSale[]>(`/sales${params.size ? `?${params}` : ''}`);
-    const merged = new Map<string, LocalSale>();
-    const remoteLines = (sale: RemoteSale): LocalSale['lines'] => sale.lines.map((line) => ({
-      id: line.id,
-      productId: line.productId,
-      productName: line.productNameSnapshot,
-      optionId: line.optionId ?? null,
-      optionName: line.optionNameSnapshot,
-      quantity: Number(line.quantity),
-      unitPriceMinor: line.unitPriceMinor,
-      lineTotalMinor: line.lineTotalMinor,
-    }));
-    await Promise.all(remote.map(async (sale) => {
-      // Keep the device copy in step with the server, including the server's
-      // sale line ids (needed to link a return to a line while offline).
-      const cached: Partial<LocalSale> = { syncState: 'SYNCED', receiptNumber: sale.receiptNumber, lines: remoteLines(sale) };
-      const shiftNumber = sale.shift?.shiftNumber ?? sale.shiftNumber;
-      const shiftName = sale.shift?.shiftName ?? sale.shiftName;
-      const cashierName = sale.user?.displayName ?? sale.cashierName;
-      const cashierUsername = sale.user?.username ?? sale.cashierUsername;
-      if (shiftNumber !== undefined) cached.shiftNumber = shiftNumber;
-      if (shiftName !== undefined) cached.shiftName = shiftName;
-      if (cashierName !== undefined) cached.cashierName = cashierName;
-      if (cashierUsername !== undefined) cached.cashierUsername = cashierUsername;
-      await localDb.sales.update(sale.id, cached);
-    }));
-    for (const sale of remote) {
-      merged.set(sale.id, {
-        ...sale,
-        syncState: 'SYNCED',
-        shiftNumber: sale.shift?.shiftNumber ?? sale.shiftNumber,
-        shiftName: sale.shift?.shiftName ?? sale.shiftName,
-        cashierName: sale.user?.displayName ?? sale.cashierName,
-        cashierUsername: sale.user?.username ?? sale.cashierUsername,
-        lines: remoteLines(sale),
-      });
-    }
-    for (const sale of localForUser) {
-      const remoteSale = merged.get(sale.id);
-      // The server's record is authoritative once a sale has synced; the device
-      // copy only fills in display details the server response lacks.
-      merged.set(sale.id, remoteSale
-        ? {
-            ...sale,
-            ...remoteSale,
-            shiftNumber: sale.shiftNumber ?? remoteSale.shiftNumber,
-            shiftName: sale.shiftName ?? remoteSale.shiftName,
-            cashierName: sale.cashierName ?? remoteSale.cashierName,
-            cashierUsername: sale.cashierUsername ?? remoteSale.cashierUsername,
-          }
-        : sale);
-    }
-    return [...merged.values()].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
-  } catch (error) {
-    if (!isServerReachable() || (error instanceof ApiError && error.status === 0)) return localForUser.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
-    throw error;
-  }
-}
-
-function statusBadge(state: LocalSale['syncState']): React.ReactNode {
-  if (state === 'SYNCED') return <Badge tone="success">{t('Synced')}</Badge>;
-  if (state === 'CONFLICT') return <Badge tone="danger">{t('Needs attention')}</Badge>;
-  if (state === 'SYNCING') return <Badge tone="neutral">{t('Syncing')}</Badge>;
-  return <Badge tone="warning">{t('Pending')}</Badge>;
-}
-
-export type HistoryShift = LocalShift & {
-  shiftNumber?: number;
-  openUser?: { displayName: string; username: string };
-  type?: ShiftType;
+export type HistoryShift = {
+  id: string;
+  shiftNumber: number;
+  shiftName: string;
+  openedAt: string;
+  closedAt: string | null;
+  openingCashMinor: number;
+  openUser: { id: string; username: string; displayName: string };
+  salesCount: number;
+  salesTotalMinor: number;
+  type: ShiftType;
+  grossProfitMinor?: number | null;
+  salesWithMissingCost?: number;
   costComplete?: boolean;
   expensesMinor?: number;
   netOperatingMinor?: number;
 };
 
-function eventMatchesShift(event: OutboxEntry['event'], shiftId: string): boolean {
-  if (event.type === 'SALE' || event.type === 'RETURN') {
-    return event.payload.shiftId === shiftId;
-  }
-  return event.payload.id === shiftId;
+/** Shift history straight from the server (newest first; the server keeps the list bounded). */
+async function loadHistoryShifts(): Promise<HistoryShift[]> {
+  const shifts = await api<Array<HistoryShift & { _count?: { sales: number } }>>('/shifts');
+  return shifts
+    .map((shift) => ({ ...shift, salesCount: shift.salesCount ?? shift._count?.sales ?? 0 }))
+    .sort((left, right) => right.openedAt.localeCompare(left.openedAt));
 }
-
-function pendingEventsForShift(entries: OutboxEntry[], shiftId: string): number {
-  return entries.filter((entry) =>
-    entry.state !== 'SYNCED' && eventMatchesShift(entry.event, shiftId),
-  ).length;
-}
-
-async function loadHistoryShifts(userId: string, role: string): Promise<HistoryShift[]> {
-  const [local, localSales, outbox] = await Promise.all([
-    localDb.shifts.toArray(),
-    localDb.sales.toArray(),
-    localDb.outbox.toArray(),
-  ]);
-  const localSummary = (shift: LocalShift): HistoryShift => {
-    const sales = localSales.filter((sale) => sale.shiftId === shift.id);
-    const pendingRecordCount = pendingEventsForShift(outbox, shift.id);
-    const syncState = pendingRecordCount
-      ? (outbox.some((entry) =>
-          entry.state === 'CONFLICT' && eventMatchesShift(entry.event, shift.id),
-        ) ? 'CONFLICT' : 'PENDING')
-      : shift.syncState;
-    return {
-      ...shift,
-      syncState,
-      salesCount: sales.length,
-      salesTotalMinor: sales.reduce((total, sale) => total + sale.totalMinor, 0),
-      grossProfitMinor: null,
-      salesWithMissingCost: 0,
-      pendingRecordCount,
-    };
-  };
-  if (!isServerReachable()) {
-    return local
-      .filter((shift) => role === 'ADMIN' || shift.userId === userId)
-      .map(localSummary)
-      .sort((left, right) => right.openedAt.localeCompare(left.openedAt));
-  }
-  try {
-    const remote = await api<Array<{
-      id: string;
-      shiftName: string;
-      shiftNumber: number;
-      openedAt: string;
-      closedAt: string | null;
-      openingCashMinor: number;
-      openUser: { id: string; username: string; displayName: string };
-      _count: { sales: number };
-      salesCount: number;
-      salesTotalMinor: number;
-      type: ShiftType;
-      grossProfitMinor?: number | null;
-      salesWithMissingCost?: number;
-      costComplete?: boolean;
-      expensesMinor?: number;
-      netOperatingMinor?: number;
-    }>>('/shifts');
-    const remoteShifts: HistoryShift[] = remote.map((shift) => {
-      const localShift = local.find((item) => item.id === shift.id);
-      const unsyncedSales = localSales.filter((sale) =>
-        sale.shiftId === shift.id && sale.syncState !== 'SYNCED',
-      );
-      const pendingRecordCount = pendingEventsForShift(outbox, shift.id);
-      const syncState = outbox.some((entry) =>
-        entry.state === 'CONFLICT' && eventMatchesShift(entry.event, shift.id),
-      ) || localShift?.syncState === 'CONFLICT'
-        ? 'CONFLICT'
-        : pendingRecordCount || localShift?.syncState === 'PENDING'
-          ? 'PENDING'
-          : 'SYNCED';
-      return {
-        ...localShift,
-        id: shift.id,
-        userId: shift.openUser.id,
-        username: shift.openUser.username,
-        displayName: shift.shiftName,
-        openedAt: shift.openedAt,
-        closedAt: localShift?.syncState === 'PENDING' ? localShift.closedAt : shift.closedAt,
-        openingCashMinor: shift.openingCashMinor,
-        syncState,
-        shiftNumber: shift.shiftNumber,
-        salesCount: (shift.salesCount ?? shift._count.sales) + unsyncedSales.length,
-        salesTotalMinor: shift.salesTotalMinor
-          + unsyncedSales.reduce((total, sale) => total + sale.totalMinor, 0),
-        grossProfitMinor: shift.grossProfitMinor,
-        type: shift.type,
-        costComplete: shift.costComplete,
-        expensesMinor: shift.expensesMinor,
-        netOperatingMinor: shift.netOperatingMinor,
-        salesWithMissingCost: shift.salesWithMissingCost,
-        pendingRecordCount,
-        openUser: shift.openUser,
-      };
-    });
-    await localDb.shifts.bulkPut(remoteShifts);
-    const merged = new Map(remoteShifts.map((shift) => [shift.id, shift]));
-    for (const shift of local) {
-      if (role === 'ADMIN' || shift.userId === userId) {
-        if (!merged.has(shift.id)) merged.set(shift.id, localSummary(shift));
-      }
-    }
-    return [...merged.values()].sort((left, right) => right.openedAt.localeCompare(left.openedAt));
-  } catch (error) {
-    if (!isServerReachable() || (error instanceof ApiError && error.status === 0)) {
-      return local
-        .filter((shift) => role === 'ADMIN' || shift.userId === userId)
-        .map(localSummary)
-        .sort((left, right) => right.openedAt.localeCompare(left.openedAt));
-    }
-    throw error;
-  }
-}
-
 
 // ====================================================================== shared helpers
-
-export function remoteSaleToLocal(sale: RemoteSale): LocalSale {
-  return {
-    ...sale,
-    syncState: 'SYNCED',
-    shiftNumber: sale.shift?.shiftNumber ?? sale.shiftNumber,
-    shiftName: sale.shift?.shiftName ?? sale.shiftName,
-    cashierName: sale.user?.displayName ?? sale.cashierName,
-    cashierUsername: sale.user?.username ?? sale.cashierUsername,
-    lines: sale.lines.map((line) => ({
-      id: line.id,
-      productId: line.productId,
-      productName: line.productNameSnapshot,
-      optionId: line.optionId ?? null,
-      optionName: line.optionNameSnapshot,
-      quantity: Number(line.quantity),
-      unitPriceMinor: line.unitPriceMinor,
-      lineTotalMinor: line.lineTotalMinor,
-    })),
-  };
-}
 
 export function paymentLabel(method: string | null | undefined): string {
   if (method === 'CASH') return t('Cash');
@@ -302,17 +68,15 @@ export function ShiftTypeTag({ type }: { type: ShiftType }) {
     : <Badge tone="night"><Moon size={11} /> {t('Night')}</Badge>;
 }
 
-function receiptLabel(sale: LocalSale): string {
-  return sale.receiptNumber !== undefined
-    ? t('Receipt #{number}', { number: sale.receiptNumber })
-    : t('Offline receipt P{number}', { number: sale.provisionalReceiptNumber ?? '?' });
+function receiptLabel(sale: SaleRecord): string {
+  return t('Receipt #{number}', { number: sale.receiptNumber });
 }
 
-function itemSummary(sale: LocalSale): string {
+function itemSummary(sale: SaleRecord): string {
   return sale.lines.map((line) => `${numberText(line.quantity)}× ${line.productName}${line.optionName ? ` (${line.optionName})` : ''}`).join('، ');
 }
 
-function totalQuantity(sale: LocalSale): number {
+function totalQuantity(sale: SaleRecord): number {
   return sale.lines.reduce((sum, line) => sum + line.quantity, 0);
 }
 
@@ -324,46 +88,18 @@ type SalesHistoryResponse = {
 
 const SALES_PAGE_SIZE = 25;
 
-/** Sales history: server pages when the server answers, device records otherwise. */
 async function loadSalesHistory(
-  user: { id: string; role: string },
   query: { from: string; to: string; search: string; paymentMethod: string; shiftId: string; page: number },
-): Promise<{ records: LocalSale[]; total: number; amountMinor: number; offline: boolean }> {
-  const matchesLocally = (sale: LocalSale) => {
-    const term = query.search.trim().replace(/^#/, '').toLowerCase();
-    return sale.occurredAt >= query.from && sale.occurredAt < query.to
-      && (!query.shiftId || sale.shiftId === query.shiftId)
-      && (!query.paymentMethod || (query.paymentMethod === 'UNSPECIFIED' ? !sale.paymentMethod : sale.paymentMethod === query.paymentMethod))
-      && (!term
-        || String(sale.receiptNumber ?? `p${sale.provisionalReceiptNumber}`) === term
-        || sale.lines.some((line) => line.productName.toLowerCase().includes(term))
-        || (sale.cashierName ?? '').toLowerCase().includes(term));
-  };
-  if (isServerReachable()) {
-    try {
-      const params = new URLSearchParams({ from: query.from, to: query.to, page: String(query.page), pageSize: String(SALES_PAGE_SIZE) });
-      if (query.search.trim()) params.set('search', query.search.trim());
-      if (query.paymentMethod) params.set('paymentMethod', query.paymentMethod);
-      if (query.shiftId) params.set('shiftId', query.shiftId);
-      const response = await api<SalesHistoryResponse>(`/sales/history?${params}`);
-      return {
-        records: response.records.map(remoteSaleToLocal),
-        total: response.pagination.total,
-        amountMinor: response.totals.amountMinor,
-        offline: false,
-      };
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 0)) throw error;
-    }
-  }
-  const local = (await localDb.sales.toArray())
-    .filter((sale) => (user.role === 'ADMIN' || sale.userId === user.id) && matchesLocally(sale))
-    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+): Promise<{ records: SaleRecord[]; total: number; amountMinor: number }> {
+  const params = new URLSearchParams({ from: query.from, to: query.to, page: String(query.page), pageSize: String(SALES_PAGE_SIZE) });
+  if (query.search.trim()) params.set('search', query.search.trim());
+  if (query.paymentMethod) params.set('paymentMethod', query.paymentMethod);
+  if (query.shiftId) params.set('shiftId', query.shiftId);
+  const response = await api<SalesHistoryResponse>(`/sales/history?${params}`);
   return {
-    records: local.slice((query.page - 1) * SALES_PAGE_SIZE, query.page * SALES_PAGE_SIZE),
-    total: local.length,
-    amountMinor: local.reduce((sum, sale) => sum + sale.totalMinor, 0),
-    offline: true,
+    records: response.records.map(remoteSaleToRecord),
+    total: response.pagination.total,
+    amountMinor: response.totals.amountMinor,
   };
 }
 
@@ -377,33 +113,24 @@ export function SalesPage() {
   const [paymentMethod, setPaymentMethod] = useState('');
   const [shiftId, setShiftId] = useState('');
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<LocalSale | null>(null);
-  const [printing, setPrinting] = useState<LocalSale | null>(null);
+  const [selected, setSelected] = useState<SaleRecord | null>(null);
+  const [printing, setPrinting] = useState<SaleRecord | null>(null);
   const range = rangeFor(period);
   const query = { from: range.from, to: range.to, search, paymentMethod, shiftId, page };
 
   const history = useQuery({
     queryKey: ['sales-history', user?.id, user?.role, JSON.stringify(query)],
-    queryFn: () => loadSalesHistory(user!, query),
+    queryFn: () => loadSalesHistory(query),
     enabled: Boolean(user),
     placeholderData: (previous) => previous,
   });
-  const pending = useQuery({
-    queryKey: ['sales-history-pending', user?.id],
-    queryFn: async () => (await localDb.sales.toArray())
-      .filter((sale) => sale.syncState !== 'SYNCED' && (user?.role === 'ADMIN' || sale.userId === user?.id))
-      .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
-    enabled: Boolean(user),
-    refetchInterval: 10_000,
-  });
   const shifts = useQuery({
     queryKey: ['sales-history-shifts', user?.id, user?.role],
-    queryFn: () => loadHistoryShifts(user!.id, user!.role),
+    queryFn: loadHistoryShifts,
     enabled: Boolean(user),
   });
   const reset = <T,>(setter: (value: T) => void) => (value: T) => { setter(value); setPage(1); };
   const data = history.data;
-  const pendingSales = data?.offline ? [] : (pending.data ?? []).filter((sale) => !data?.records.some((record) => record.id === sale.id));
 
   return (
     <div>
@@ -426,7 +153,7 @@ export function SalesPage() {
             <option value="">{t('All shifts')}</option>
             {(shifts.data ?? []).map((shift) => (
               <option key={shift.id} value={shift.id}>
-                {shift.shiftNumber ? t('Shift #{number}', { number: shift.shiftNumber }) : t('Shift')} · {dateOnly(shift.openedAt)} · {shift.openUser?.displayName ?? shift.displayName}
+                {shift.shiftNumber ? t('Shift #{number}', { number: shift.shiftNumber }) : t('Shift')} · {dateOnly(shift.openedAt)} · {shift.openUser.displayName}
               </option>
             ))}
           </Select>
@@ -438,24 +165,6 @@ export function SalesPage() {
         <KpiCard label={t('Total sales')} value={money(data?.amountMinor ?? 0)} />
         <KpiCard label={t('Average order')} value={money(data?.total ? Math.round(data.amountMinor / data.total) : 0)} />
       </div>
-
-      {data?.offline && <p className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-900">{t('Showing saved sales from this device while the server is not responding.')}</p>}
-      {pendingSales.length > 0 && (
-        <Card className="mb-4 border-amber-200 p-4">
-          <h2 className="text-sm font-semibold">{t('Waiting to be sent')} ({numberText(pendingSales.length)})</h2>
-          <p className="mb-2 text-xs text-cafe-muted">{t('These sales are saved on this device and will be sent to the server automatically.')}</p>
-          <ul className="space-y-1 text-xs">
-            {pendingSales.slice(0, 10).map((sale) => (
-              <li key={sale.id} className="flex flex-wrap items-center gap-2">
-                {statusBadge(sale.syncState)}
-                <span>{receiptLabel(sale)}</span>
-                <span className="text-cafe-muted">{dateTime(sale.occurredAt)}</span>
-                <span className="ms-auto font-semibold">{money(sale.totalMinor)}</span>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
 
       {history.error && <div className="mb-4"><ErrorMessage>{tError(history.error instanceof Error ? history.error.message : null)}</ErrorMessage></div>}
       <Card className="overflow-hidden">
@@ -472,7 +181,7 @@ export function SalesPage() {
               <tbody>
                 {data.records.map((sale) => (
                   <tr key={sale.id} className={`is-clickable ${selected?.id === sale.id ? 'is-selected' : ''}`} onClick={() => setSelected(sale)}>
-                    <td className="whitespace-nowrap font-semibold">#{sale.receiptNumber ?? `P${sale.provisionalReceiptNumber ?? '?'}`}</td>
+                    <td className="whitespace-nowrap font-semibold">#{sale.receiptNumber}{sale.tableNumber ? <span className="ms-1 text-[10px] font-normal text-cafe-muted">· {t('Table {number}', { number: sale.tableNumber })}</span> : null}</td>
                     <td className="whitespace-nowrap">{dateOnly(sale.occurredAt)}</td>
                     <td className="whitespace-nowrap">{timeOnly(sale.occurredAt)}</td>
                     <td className="max-w-[280px]"><bdi className="block truncate" title={itemSummary(sale)}>{itemSummary(sale)}</bdi></td>
@@ -503,11 +212,11 @@ export function SalesPage() {
   );
 }
 
-export function ReceiptDetails({ sale, onClose, onPrint }: { sale: LocalSale; onClose: () => void; onPrint: () => void }) {
+export function ReceiptDetails({ sale, onClose, onPrint }: { sale: SaleRecord; onClose: () => void; onPrint: () => void }) {
   return (
     <Modal
       title={receiptLabel(sale)}
-      description={<>{dateTime(sale.occurredAt)} · {statusBadge(sale.syncState)}</>}
+      description={dateTime(sale.occurredAt)}
       onClose={onClose}
       size="md"
       footer={(
@@ -521,7 +230,7 @@ export function ReceiptDetails({ sale, onClose, onPrint }: { sale: LocalSale; on
         <InfoTile label={t('Shift')} value={sale.shiftNumber ? `#${sale.shiftNumber}` : '—'} />
         <InfoTile label={t('Cashier')} value={sale.cashierName ?? '—'} />
         <InfoTile label={t('Payment')} value={paymentLabel(sale.paymentMethod)} />
-        <InfoTile label={t('Order type')} value={sale.orderType === 'DINE_IN' ? t('Dine in') : t('Takeaway')} />
+        <InfoTile label={t('Order type')} value={`${sale.orderType === 'DINE_IN' ? t('Dine in') : t('Takeaway')}${sale.tableNumber ? ` · ${t('Table {number}', { number: sale.tableNumber })}` : ''}`} />
       </dl>
       {sale.customerName && <p className="mb-3 text-xs"><span className="text-cafe-muted">{t('Customer')}: </span><bdi>{sale.customerName}</bdi></p>}
       <DataTable minWidth={420}>
@@ -549,7 +258,7 @@ function InfoTile({ label, value }: { label: string; value: string }) {
 // ====================================================================== Shift history
 
 function shiftTypeFor(shift: HistoryShift): ShiftType {
-  return shift.type ?? shiftTypeOf({ username: shift.openUser?.username ?? shift.username, shiftName: shift.displayName, openedAt: shift.openedAt });
+  return shift.type ?? shiftTypeOf({ username: shift.openUser.username, shiftName: shift.shiftName, openedAt: shift.openedAt });
 }
 
 export function ShiftsPage() {
@@ -561,7 +270,7 @@ export function ShiftsPage() {
   const [reportShift, setReportShift] = useState<HistoryShift | null>(null);
   const shiftsQuery = useQuery({
     queryKey: ['shifts', user?.id, user?.role],
-    queryFn: () => loadHistoryShifts(user!.id, user!.role),
+    queryFn: loadHistoryShifts,
     enabled: Boolean(user),
   });
   const rows = shiftsQuery.data ?? [];
@@ -569,7 +278,7 @@ export function ShiftsPage() {
     if (typeFilter !== 'ALL' && shiftTypeFor(shift) !== typeFilter) return false;
     const term = search.trim().replace(/^#/, '').toLocaleLowerCase();
     if (!term) return true;
-    return [String(shift.shiftNumber ?? ''), shift.displayName, shift.openUser?.displayName ?? '', shift.openUser?.username ?? shift.username ?? '', businessDate(shift.openedAt)]
+    return [String(shift.shiftNumber), shift.shiftName, shift.openUser.displayName, shift.openUser.username, businessDate(shift.openedAt)]
       .some((value) => value.toLocaleLowerCase().includes(term));
   }), [rows, search, typeFilter]);
 
@@ -603,15 +312,15 @@ export function ShiftsPage() {
                 return (
                   <tr key={shift.id} className={`is-clickable ${type === 'MORNING' ? 'shift-row-morning' : 'shift-row-night'}`} onClick={() => setDetails(shift)}>
                     <td className="whitespace-nowrap"><span className="font-semibold">#{shift.shiftNumber ?? '—'}</span> <ShiftTypeTag type={type} /></td>
-                    <td>{shift.pendingRecordCount ? <Badge tone="warning">{numberText(shift.pendingRecordCount)} {t('pending')}</Badge> : shift.closedAt ? statusBadge(shift.syncState) : <Badge tone="success">{t('Open')}</Badge>}</td>
+                    <td>{shift.closedAt ? <Badge>{t('Closed')}</Badge> : <Badge tone="success">{t('Open')}</Badge>}</td>
                     <td className="whitespace-nowrap">{dateTime(shift.openedAt)}</td>
                     <td className="whitespace-nowrap">{shift.closedAt ? dateTime(shift.closedAt) : '—'}</td>
-                    <td><bdi>{shift.openUser?.displayName ?? shift.displayName}</bdi></td>
+                    <td><bdi>{shift.openUser.displayName}</bdi></td>
                     <td className="text-end">{numberText(shift.salesCount ?? 0)}</td>
                     <td className="whitespace-nowrap text-end font-semibold">{money(shift.salesTotalMinor ?? 0)}</td>
                     {admin && (
                       <>
-                        <td className="whitespace-nowrap text-end">{shift.grossProfitMinor == null ? '—' : money(shift.grossProfitMinor)}{shift.costComplete === false && <span className="block text-[10px] text-amber-700">costed sales only</span>}</td>
+                        <td className="whitespace-nowrap text-end">{shift.grossProfitMinor == null ? '—' : money(shift.grossProfitMinor)}</td>
                         <td className="whitespace-nowrap text-end text-red-700">{shift.expensesMinor ? money(shift.expensesMinor) : '—'}</td>
                         <td className={`whitespace-nowrap text-end font-semibold ${(shift.netOperatingMinor ?? 0) < 0 ? 'text-red-700' : 'text-emerald-700'}`}>{shift.netOperatingMinor == null ? '—' : money(shift.netOperatingMinor)}</td>
                       </>
@@ -643,7 +352,7 @@ function formatDuration(openedAt: string, closedAt: string | null): string {
 function ShiftDetails({ shift, admin, onClose, onPrint }: { shift: HistoryShift; admin: boolean; onClose: () => void; onPrint: () => void }) {
   const summary = useQuery({
     queryKey: ['shift-summary', shift.id],
-    queryFn: () => api<ShiftSummary>(`/shifts/${shift.id}/summary`),
+    queryFn: () => api<ShiftSummary>(`/shifts/${encodeURIComponent(shift.id)}/summary`),
     retry: false,
   });
   const data = summary.data;
@@ -652,7 +361,7 @@ function ShiftDetails({ shift, admin, onClose, onPrint }: { shift: HistoryShift;
   return (
     <Modal
       title={t('Shift #{number}', { number: shift.shiftNumber ?? '—' })}
-      description={<span className="inline-flex flex-wrap items-center gap-2"><ShiftTypeTag type={type} /> <bdi>{shift.openUser?.displayName ?? shift.displayName}</bdi></span>}
+      description={<span className="inline-flex flex-wrap items-center gap-2"><ShiftTypeTag type={type} /> <bdi>{shift.openUser.displayName}</bdi></span>}
       onClose={onClose}
       size="xl"
       footer={(
@@ -684,20 +393,34 @@ function ShiftDetails({ shift, admin, onClose, onPrint }: { shift: HistoryShift;
               {admin && (
                 <>
                   <InfoTile label="Cost of goods sold" value={money(finance.cogsMinor ?? 0)} />
-                  <InfoTile label={`Gross profit${finance.costComplete ? '' : ' (costed sales)'}`} value={money(finance.grossProfitMinor ?? 0)} />
+                  <InfoTile label="Gross profit" value={money(finance.grossProfitMinor ?? 0)} />
                   <InfoTile label="Expenses" value={money(finance.expensesMinor ?? 0)} />
                   <InfoTile label="Net result" value={money(finance.netOperatingMinor ?? 0)} />
                   <InfoTile label="Stock purchases (separate)" value={money(finance.purchasesMinor ?? 0)} />
                 </>
               )}
             </dl>
-            {admin && !finance.costComplete && (
-              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-                {money(finance.uncostedRevenueMinor ?? 0)} of this shift’s sales came from products without cost data and is not counted in gross profit.
-              </p>
-            )}
-            {admin && <p className="mt-2 text-[11px] text-cafe-muted">Gross profit = costed sales − cost of goods sold · Net result = gross profit − expenses · stock purchases are shown separately and are not subtracted.</p>}
+            {admin && <p className="mt-2 text-[11px] text-cafe-muted">Gross profit = sales − cost of goods sold (a product without a cost counts at its full price) · Net result = gross profit − expenses · stock purchases are shown separately and are not subtracted.</p>}
           </section>
+          {data.cash && (
+            <section>
+              <h3 className="mb-2 text-sm font-semibold">{t('Drawer check')}</h3>
+              <DrawerReconciliation cash={data.cash} />
+            </section>
+          )}
+          {data.expenses && data.expenses.length > 0 && (
+            <section>
+              <h3 className="mb-2 text-sm font-semibold">{t('Expenses during this shift')}</h3>
+              <ul className="space-y-1 text-xs">
+                {data.expenses.map((expense) => (
+                  <li key={expense.id} className="flex justify-between gap-2 rounded-lg bg-cafe-cream/60 px-3 py-2">
+                    <span className="min-w-0"><bdi className="block truncate">{expense.description}</bdi><span className="text-[10px] text-cafe-muted">{timeOnly(expense.occurredAt)} · {expense.category ?? t('Other / not listed')} · <bdi>{expense.recordedBy}</bdi></span></span>
+                    <span className="whitespace-nowrap font-semibold">{money(expense.amountMinor)} · {paymentLabel(expense.paymentMethod)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <div className="grid gap-4 lg:grid-cols-2">
             <section>
               <h3 className="mb-2 text-sm font-semibold">{t('Payments')}</h3>
@@ -742,6 +465,7 @@ function ShiftDetails({ shift, admin, onClose, onPrint }: { shift: HistoryShift;
                     <span className="font-semibold">#{receipt.receiptNumber}</span>
                     <span className="text-cafe-muted">{timeOnly(receipt.occurredAt)}</span>
                     <span>{paymentLabel(receipt.paymentMethod)}</span>
+                    {receipt.tableNumber ? <span className="text-cafe-muted">{t('Table {number}', { number: receipt.tableNumber })}</span> : null}
                     <span className="ms-auto font-semibold">{money(receipt.totalMinor)}</span>
                   </summary>
                   <ul className="border-t border-cafe-sand px-3 py-2 text-xs">

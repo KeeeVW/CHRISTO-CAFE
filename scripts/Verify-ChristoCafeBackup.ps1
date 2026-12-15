@@ -126,6 +126,10 @@ try {
   $manifestPath = Join-Path (Split-Path -Parent $resolved) 'manifest.json'
   if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
     $expectedCounts = (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).rowCounts
+    if (-not $expectedCounts) {
+      Write-Output 'The manifest has no row counts (made before the application was rebuilt); only the restore was checked.'
+      $expectedCounts = [pscustomobject]@{}
+    }
     foreach ($property in @($expectedCounts.PSObject.Properties)) {
       if ($property.Name -notmatch '^[A-Za-z]+$') { throw "Unexpected table name in manifest: $($property.Name)" }
       # The SQL goes through standard input: Windows PowerShell 5.1 strips the

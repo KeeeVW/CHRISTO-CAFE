@@ -1,6 +1,7 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
+  cashierExpenseSchema,
   createExpenseSchema,
   deleteExpenseSchema,
   expenseCategorySchema,
@@ -130,6 +131,39 @@ export class ExpensesService {
       });
       await this.audit(tx, user.id, 'EXPENSE_CREATED', 'Expense', expense.id, { current: snapshot(expense) });
       return expense;
+    });
+  }
+
+  /** A cashier records money paid from the drawer during their own open shift. */
+  async createForCashier(user: AuthenticatedUser, rawBody: unknown) {
+    if (user.role !== 'CASHIER') throw new ForbiddenException('Only cashier accounts record drawer expenses here');
+    const body = cashierExpenseSchema.parse(rawBody);
+    return this.prisma.$transaction(async (tx) => {
+      const shift = await tx.shift.findFirst({ where: { closedAt: null, openedBy: user.id }, select: { id: true } });
+      if (!shift) throw new ConflictException('Open your shift before recording an expense');
+      await this.assertCategory(tx, body.categoryId);
+      const expense = await tx.expense.create({
+        data: {
+          amountMinor: body.amountMinor,
+          description: body.description,
+          categoryId: body.categoryId ?? null,
+          paymentMethod: body.paymentMethod,
+          occurredAt: new Date(),
+          shiftId: shift.id,
+          recordedBy: user.id,
+        },
+        include: expenseInclude,
+      });
+      await this.audit(tx, user.id, 'EXPENSE_CREATED', 'Expense', expense.id, { current: snapshot(expense), recordedByCashier: true });
+      return expense;
+    });
+  }
+
+  async activeCategories() {
+    return this.prisma.expenseCategory.findMany({
+      where: { active: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: { id: true, name: true },
     });
   }
 

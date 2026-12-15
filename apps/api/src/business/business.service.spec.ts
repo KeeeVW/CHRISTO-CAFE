@@ -279,6 +279,7 @@ describe('BusinessService receipt sequence synchronization', () => {
       },
       inventoryItem: { update: jest.fn().mockResolvedValue({}) },
       stockMovement: { create: jest.fn().mockResolvedValue({}) },
+      appSetting: { findMany: jest.fn().mockResolvedValue([]) },
       $queryRaw: jest.fn()
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([{ nextNumber: 2 }]),
@@ -404,6 +405,11 @@ describe('BusinessService receipt sequence synchronization', () => {
           update: productUpdate,
         },
         auditEvent: { create: auditCreate },
+        productOption: {
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+          update: jest.fn().mockResolvedValue({}),
+          create: jest.fn().mockResolvedValue({}),
+        },
       };
       const prisma = {
         $transaction: jest.fn((callback: (tx: typeof transaction) => unknown) => callback(transaction)),

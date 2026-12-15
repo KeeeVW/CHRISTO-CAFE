@@ -29,7 +29,7 @@ Test evidence: [V2_TEST_REPORT.md](./V2_TEST_REPORT.md).
 | Inventory / suppliers | `business.service.ts` | Item creation without supplier, stock in/out/adjust with reason, movement history with filters, supplier search across name/phone/contact/materials/invoice reference, supplier details, purchase list filters. |
 | Returns | `business.service.ts`, `business.controller.ts` | Return endpoints removed; a queued `RETURN` sync event gets `409 Conflict` and nothing is written. Historical return rows stay. |
 | Permissions | `business.controller.ts` | Every `/admin/*` and `/reports/analytics` route has `@Roles('ADMIN')`; enforced by the global `RolesGuard`. |
-| Exports | `scripts/Export-ChristoCafeData.cjs` | Expense and ExpenseCategory included in CSV/XLSX backups. |
+| Exports | `scripts/Export-ChristoCafeData.cjs` (removed in V3) | Expense and ExpenseCategory included in CSV/XLSX backups. V3 replaced this exporter with the monthly Arabic workbook. |
 
 ## Shared contracts (`packages/contracts`)
 

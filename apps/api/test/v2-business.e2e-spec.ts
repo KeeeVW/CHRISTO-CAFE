@@ -244,7 +244,8 @@ describe('CHRISTO CAFE V2 business features (integration, isolated test database
     const revenue = 11_000;
     const costedRevenue = 10_000;
     const cogs = 1_400;
-    const grossProfit = costedRevenue - cogs;
+    // V3 rule: every sale counts at its sold price; the uncosted water bottle costs 0.
+    const grossProfit = revenue - cogs;
     const expenses = 2_500;
 
     const shift = await get('/api/shifts/current/summary', adminCookie).expect(200);
@@ -260,7 +261,9 @@ describe('CHRISTO CAFE V2 business features (integration, isolated test database
 
     const cashierView = await get(`/api/shifts/${state.shift}/summary`, morningCookie).expect(200);
     expect(cashierView.body.finance).toEqual({ salesCount: 2, revenueMinor: revenue, averageOrderMinor: 5_500 });
-    expect(cashierView.body.activity.some((entry: { kind: string }) => entry.kind === 'EXPENSE' || entry.kind === 'STOCK_PURCHASE')).toBe(false);
+    // V3: the cashier sees the shift's expenses (they change the expected drawer) but never stock purchases.
+    expect(cashierView.body.activity.some((entry: { kind: string }) => entry.kind === 'STOCK_PURCHASE')).toBe(false);
+    expect(cashierView.body.cash).toMatchObject({ expectedCashAfterExpensesMinor: expect.any(Number), expectedInstapayMinor: expect.any(Number) });
     await get(`/api/shifts/${state.shift}/summary`, nightCookie).expect(403);
 
     const from = new Date(Date.now() - 24 * 3600_000).toISOString();
@@ -268,7 +271,7 @@ describe('CHRISTO CAFE V2 business features (integration, isolated test database
     const analytics = await get(`/api/reports/analytics?from=${from}&to=${to}`, adminCookie).expect(200);
     expect(analytics.body.summary).toMatchObject({
       salesCount: 2, revenueMinor: revenue, cogsMinor: cogs, grossProfitMinor: grossProfit,
-      expensesMinor: expenses, netOperatingMinor: grossProfit - expenses, grossMarginPercent: 86,
+      expensesMinor: expenses, netOperatingMinor: grossProfit - expenses, grossMarginPercent: 87.3,
       // Opening stock 30,000 + stock-in 22,500 + purchase 30,000 — shown, never subtracted from profit.
       purchasesMinor: 82_500,
     });
@@ -279,14 +282,14 @@ describe('CHRISTO CAFE V2 business features (integration, isolated test database
     const latte = analytics.body.products.find((row: { productId: string }) => row.productId === state.latte);
     const water = analytics.body.products.find((row: { productId: string }) => row.productId === state.water);
     expect(latte).toMatchObject({ revenueMinor: 10_000, grossProfitMinor: 8_600, grossMarginPercent: 86, costComplete: true, categoryName: 'Coffee' });
-    expect(water).toMatchObject({ revenueMinor: 1_000, grossProfitMinor: null, costComplete: false, categoryName: null });
+    expect(water).toMatchObject({ revenueMinor: 1_000, grossProfitMinor: 1_000, grossMarginPercent: 100, costComplete: false, categoryName: null });
     expect(analytics.body.categories.map((row: { name: string }) => row.name)).toEqual(['Coffee', 'Uncategorized']);
     expect(analytics.body.rankings.missingCostProducts).toEqual([expect.objectContaining({ name: 'Water bottle' })]);
     expect(analytics.body.shiftTypes.find((row: { type: string }) => row.type === 'MORNING')).toMatchObject({ shifts: 1, revenueMinor: revenue });
     expect(analytics.body.expensesByCategory).toEqual([expect.objectContaining({ name: 'Utilities', amountMinor: 2_500, sharePercent: 100 })]);
     expect(analytics.body.inventoryConsumption).toEqual([expect.objectContaining({ name: 'Milk', quantity: 0.4, valueMinor: 1_400 })]);
     expect(analytics.body.insights.map((insight: { text: string }) => insight.text).join(' '))
-      .toContain('without cost data');
+      .toContain('Gross margin is 87.3%');
 
     const instapay = await get(`/api/reports/analytics?from=${from}&to=${to}&paymentMethod=INSTAPAY`, adminCookie).expect(200);
     expect(instapay.body.summary).toMatchObject({ revenueMinor: 1_000, salesCount: 1 });

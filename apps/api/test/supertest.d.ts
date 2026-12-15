@@ -13,11 +13,14 @@ declare module 'supertest' {
     set(field: string, value: string): this;
     send(body?: unknown): this;
     expect(status: number): this;
+    buffer(value?: boolean): this;
+    parse(parser: (res: NodeJS.ReadableStream, callback: (error: Error | null, body: unknown) => void) => void): this;
   }
 
   interface Agent {
     get(url: string): Test;
     post(url: string): Test;
+    put(url: string): Test;
     patch(url: string): Test;
     delete(url: string): Test;
   }

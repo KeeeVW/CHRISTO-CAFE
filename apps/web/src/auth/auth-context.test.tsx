@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './auth-context';
 import { api, ApiError } from '../lib/api';
-import { cacheOfflineCredential, verifyOfflineCredential } from '../lib/offline-db';
 import type { SafeUser } from '@christo-cafe/contracts';
 
 vi.mock('../lib/api', () => ({
@@ -14,11 +13,6 @@ vi.mock('../lib/api', () => ({
       super(message);
     }
   },
-}));
-
-vi.mock('../lib/offline-db', () => ({
-  cacheOfflineCredential: vi.fn(),
-  verifyOfflineCredential: vi.fn(),
 }));
 
 const user: SafeUser = {
@@ -41,9 +35,9 @@ function AuthProbe() {
   return (
     <div>
       <span>{auth.user?.username ?? 'signed out'}</span>
-      <span>{auth.offline ? 'offline' : 'online'}</span>
       <button onClick={() => void auth.login('admin', 'password').catch(() => undefined)}>Sign in</button>
       <button onClick={() => void auth.logout().catch(() => undefined)}>Log out</button>
+      <button onClick={() => void auth.logout('idle').catch(() => undefined)}>Idle</button>
       <button onClick={() => client.setQueryData(['admin-users'], ['cached'])}>Cache data</button>
     </div>
   );
@@ -64,6 +58,8 @@ function renderAuth() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 
 describe('authenticated logout', () => {
@@ -122,8 +118,8 @@ describe('authenticated logout', () => {
   });
 });
 
-describe('offline sign-in', () => {
-  it('caches administrator credentials after a successful sign-in', async () => {
+describe('sign-in', () => {
+  it('signs in through the server only (no copy of the password is kept in the browser)', async () => {
     vi.mocked(api).mockImplementation(async (path) => {
       if (path === '/auth/me') throw new ApiError('No session', 401);
       if (path === '/auth/login') return { user: admin, expiresAt: '' };
@@ -134,24 +130,32 @@ describe('offline sign-in', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
 
     await screen.findByText('admin');
-    expect(cacheOfflineCredential).toHaveBeenCalledWith(admin, 'password');
+    expect(api).toHaveBeenCalledWith('/auth/login', expect.objectContaining({ method: 'POST' }));
+    expect(JSON.stringify(window.localStorage)).not.toContain('password');
   });
 
-  it('allows administrators to sign in without a network connection', async () => {
-    const online = navigator.onLine;
-    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  it('cannot sign in while the server is stopped', async () => {
     vi.mocked(api).mockRejectedValue(new ApiError('Network unavailable', 0));
-    vi.mocked(verifyOfflineCredential).mockResolvedValue(admin);
     renderAuth();
 
-    try {
-      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 
-      await screen.findByText('admin');
-      expect(screen.getByText('offline')).toBeTruthy();
-      expect(verifyOfflineCredential).toHaveBeenCalledWith('admin', 'password');
-    } finally {
-      Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });
-    }
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/auth/login', expect.anything()));
+    expect(screen.getByText('signed out')).toBeTruthy();
+  });
+
+  it('remembers that an administrator was signed out for inactivity', async () => {
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/auth/me') return admin;
+      if (path === '/auth/logout') return undefined;
+      throw new Error('Unexpected API request');
+    });
+    renderAuth();
+    await screen.findByText('admin');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Idle' }));
+
+    await screen.findByText('signed out');
+    expect(window.sessionStorage.getItem('christo-cafe-idle-logout')).toBe('1');
   });
 });

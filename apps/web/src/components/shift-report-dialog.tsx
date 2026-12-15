@@ -1,13 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { Printer, X } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
-import { isServerReachable } from '../lib/connectivity';
+import { api } from '../lib/api';
 import { businessDate, dateTime, money, numberText } from '../lib/format';
 import { t, tError } from '../lib/i18n';
 import type { ShiftSummary } from '../lib/analytics';
 import { businessQueryKeys } from '../lib/business-query-cache';
-import { localDb, type LocalShift } from '../lib/offline-db';
-import type { SyncEvent } from '@christo-cafe/contracts';
 import { Button, Card, ErrorMessage } from './ui';
 
 type ShiftReportData = {
@@ -19,99 +16,15 @@ type ShiftReportData = {
   openingCashMinor: number;
   cashier: { id: string; username: string; displayName: string };
   salesCount: number;
-  saleIds?: string[];
   grossRevenueMinor: number;
   expensesCount?: number;
   expensesMinor?: number;
   grossProfitMinor: number | null;
-  grossProfitUnavailableReason?: string;
   salesWithMissingCost: number | null;
-  pendingRecordCount: number;
-  offline: boolean;
 };
 
-type LocalShiftDetails = LocalShift & { shiftNumber?: number };
-
-function eventMatchesShift(event: SyncEvent, shiftId: string): boolean {
-  if (event.type === 'SALE') return event.payload.shiftId === shiftId;
-  return event.payload.id === shiftId;
-}
-
-async function loadShiftReport(
-  shift: LocalShiftDetails,
-  currentUser: { id: string; username: string; displayName: string; role: 'ADMIN' | 'CASHIER' },
-): Promise<ShiftReportData> {
-  const localShift = await localDb.shifts.get(shift.id);
-  const [localSales, outbox, cachedUser] = await Promise.all([
-    localDb.sales.where('shiftId').equals(shift.id).toArray(),
-    localDb.outbox.toArray(),
-    localDb.offlineUsers.get(shift.userId),
-  ]);
-  const pendingSales = localSales.filter((sale) => sale.syncState !== 'SYNCED');
-  const pendingRecordCount = outbox.filter((entry) =>
-    entry.state !== 'SYNCED' && eventMatchesShift(entry.event, shift.id),
-  ).length;
-  const cashier = {
-    id: shift.userId,
-    username: cachedUser?.username ?? localShift?.username
-      ?? (currentUser.id === shift.userId ? currentUser.username : ''),
-    displayName: cachedUser?.displayName ?? (currentUser.id === shift.userId ? currentUser.displayName : shift.displayName),
-  };
-
-  if (isServerReachable()) {
-    try {
-      const report = await api<Omit<ShiftReportData, 'pendingRecordCount' | 'offline'>>(
-        `/shifts/${encodeURIComponent(shift.id)}/report`,
-      );
-      const storedSaleIds = new Set(report.saleIds ?? []);
-      const notYetStoredSales = pendingSales.filter((sale) => !storedSaleIds.has(sale.id));
-      return {
-        ...report,
-        salesCount: report.salesCount + notYetStoredSales.length,
-        grossRevenueMinor: report.grossRevenueMinor
-          + notYetStoredSales.reduce((total, sale) => total + sale.totalMinor, 0),
-        grossProfitMinor: notYetStoredSales.length ? null : report.grossProfitMinor,
-        grossProfitUnavailableReason: notYetStoredSales.length
-          ? 'Pending sales do not have synchronized inventory costs yet'
-          : report.grossProfitMinor == null
-            ? report.salesWithMissingCost
-              ? 'Inventory cost data is incomplete'
-              : currentUser.role !== 'ADMIN'
-                ? 'Available to administrators only'
-                : 'Inventory cost data is unavailable'
-            : undefined,
-        salesWithMissingCost: report.salesWithMissingCost == null
-          ? null
-          : report.salesWithMissingCost + notYetStoredSales.length,
-        pendingRecordCount,
-        offline: false,
-      };
-    } catch (error) {
-      if (error instanceof ApiError && error.status !== 0 && !(error.status === 404 && pendingRecordCount > 0)) {
-        throw error;
-      }
-    }
-  }
-
-  if (!localShift) throw new Error('This shift is not available in the saved offline data.');
-  const sales = localSales;
-  return {
-    id: shift.id,
-    shiftNumber: shift.shiftNumber ?? localShift.shiftNumber,
-    shiftName: shift.displayName,
-    openedAt: shift.openedAt,
-    closedAt: shift.closedAt,
-    openingCashMinor: shift.openingCashMinor ?? localShift?.openingCashMinor ?? 0,
-    cashier,
-    salesCount: sales.length,
-    grossRevenueMinor: sales.reduce((total, sale) => total + sale.totalMinor, 0),
-    grossProfitMinor: null,
-    grossProfitUnavailableReason: 'Unavailable while offline',
-    salesWithMissingCost: null,
-    pendingRecordCount,
-    offline: true,
-  };
-}
+/** The shift a report is opened for; only its id is needed, the rest comes from the server. */
+export type ShiftReportTarget = { id: string };
 
 function shiftDuration(openedAt: string, closedAt: string | null): string {
   const end = closedAt ? new Date(closedAt) : new Date();
@@ -126,35 +39,30 @@ export function ShiftReportDialog({
   currentUser,
   onClose,
 }: {
-  shift: LocalShiftDetails;
+  shift: ShiftReportTarget;
   currentUser: { id: string; username: string; displayName: string; role: 'ADMIN' | 'CASHIER' };
   onClose: () => void;
 }) {
   const admin = currentUser.role === 'ADMIN';
   const report = useQuery({
     queryKey: [...businessQueryKeys.shiftReport, shift.id],
-    queryFn: () => loadShiftReport(shift, currentUser),
+    queryFn: () => api<ShiftReportData>(`/shifts/${encodeURIComponent(shift.id)}/report`),
   });
-  // Administrators get the same finance figures as Shift history (costed-sales gross profit, expenses, net).
+  // The drawer check for everyone; administrators also get the finance figures of Shift history.
   const summary = useQuery({
-    queryKey: ['shift-summary', shift.id],
+    queryKey: [...businessQueryKeys.shiftSummary, shift.id],
     queryFn: () => api<ShiftSummary>(`/shifts/${encodeURIComponent(shift.id)}/summary`),
-    enabled: admin && isServerReachable() && !(report.data?.pendingRecordCount),
     retry: false,
   });
   const data = report.data;
-  const finance = admin && !data?.offline && !data?.pendingRecordCount ? summary.data?.finance : undefined;
+  const finance = admin ? summary.data?.finance : undefined;
+  const cash = summary.data?.cash;
   const cashierLabel = data ? `${data.cashier.displayName}${data.cashier.username ? ` (${data.cashier.username})` : ''}` : '';
   const shiftLabel = data ? `${data.shiftNumber ? `${t('Shift #{number}', { number: data.shiftNumber })} · ` : ''}${data.shiftName}` : '';
-  const syncText = data
-    ? data.pendingRecordCount
-      ? t('{count} records waiting to be sent', { count: numberText(data.pendingRecordCount) })
-      : data.offline ? t('Offline · saved records shown') : t('All records sent')
-    : '';
   const profitText = finance
-    ? `${money(finance.grossProfitMinor ?? 0)}${finance.costComplete ? '' : ' (costed sales only)'}`
+    ? money(finance.grossProfitMinor ?? 0)
     : data?.grossProfitMinor == null
-      ? t(data?.grossProfitUnavailableReason ?? 'Unavailable')
+      ? t('Unavailable')
       : money(data.grossProfitMinor);
   const rows: Array<[string, string]> = data ? [
     [t('Completed receipts'), numberText(data.salesCount)],
@@ -162,11 +70,17 @@ export function ShiftReportDialog({
     ...(admin ? [
       ...(finance ? [['Cost of goods sold', money(finance.cogsMinor ?? 0)] as [string, string]] : []),
       ['Gross profit', profitText] as [string, string],
-      ...(finance && !finance.costComplete ? [['Sales without cost data', money(finance.uncostedRevenueMinor ?? 0)] as [string, string]] : []),
       ['Expenses', `${numberText(data.expensesCount ?? 0)} · ${money(finance?.expensesMinor ?? data.expensesMinor ?? 0)}`] as [string, string],
       ...(finance ? [['Net result (gross profit − expenses)', money(finance.netOperatingMinor ?? 0)] as [string, string]] : []),
     ] : []),
-    [t('Synchronization'), syncText],
+    ...(cash ? [
+      [t('Cash sales'), money(cash.cashSalesMinor)] as [string, string],
+      [t('Expected cash before expenses'), money(cash.expectedCashBeforeExpensesMinor)] as [string, string],
+      [t('Cash expenses from the drawer'), money(cash.cashExpensesMinor)] as [string, string],
+      [t('Expected cash in the drawer'), money(cash.expectedCashAfterExpensesMinor)] as [string, string],
+      [t('InstaPay sales'), money(cash.instapaySalesMinor)] as [string, string],
+      [t('Expected InstaPay'), money(cash.expectedInstapayMinor)] as [string, string],
+    ] : []),
   ] : [];
 
   return (
@@ -197,7 +111,6 @@ export function ShiftReportDialog({
               <div className="grid gap-3 sm:grid-cols-2">
                 {rows.map(([label, value]) => <Info key={label} label={label} value={value} />)}
               </div>
-              {data.offline && <p className="mt-3 text-xs text-cafe-muted">{t('Offline totals use the records saved on this device.')}</p>}
               <div className="mt-5 flex justify-end gap-2">
                 <Button variant="secondary" onClick={onClose}>{t('Close')}</Button>
                 <Button onClick={() => window.print()}><Printer size={15} /> {t('Print report')}</Button>

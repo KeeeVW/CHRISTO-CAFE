@@ -10,30 +10,28 @@ import {
 import type { SafeUser } from '@christo-cafe/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
-import { cacheOfflineCredential, verifyOfflineCredential } from '../lib/offline-db';
 
 type AuthContextValue = {
   user: SafeUser | null;
-  offline: boolean;
   loading: boolean;
   login: (username: string, password: string) => Promise<void>;
-  logout: () => Promise<void>;
+  logout: (reason?: 'idle') => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 const LOGOUT_CHANNEL = 'christo-cafe-auth-session';
 const LOGOUT_STORAGE_KEY = 'christo-cafe-auth-logout';
 const SESSION_STORAGE_KEY = 'christo-cafe-auth-session-user';
+/** Set when an administrator was signed out for inactivity; the sign-in page explains it. */
+export const IDLE_LOGOUT_KEY = 'christo-cafe-idle-logout';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = useState<SafeUser | null>(null);
-  const [offline, setOffline] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const clearSession = useCallback(() => {
     setUser(null);
-    setOffline(false);
     queryClient.clear();
     try {
       window.localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -61,40 +59,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-
-    // Restore saved session immediately (for offline support)
+    // Show the last account immediately while the server confirms the session.
     try {
       const saved = window.localStorage.getItem(SESSION_STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved) as { user: SafeUser; offline: boolean };
-        if (parsed?.user) {
-          setUser(parsed.user);
-          setOffline(Boolean(parsed.offline));
-        }
+        const parsed = JSON.parse(saved) as { user?: SafeUser };
+        if (parsed?.user) setUser(parsed.user);
       }
     } catch {}
 
     api<SafeUser>('/auth/me')
       .then((currentUser) => {
-        if (mounted) {
-          setUser(currentUser);
-          setOffline(false);
-          try {
-            window.localStorage.setItem(
-              SESSION_STORAGE_KEY,
-              JSON.stringify({ user: currentUser, offline: false }),
-            );
-          } catch {}
-        }
+        if (!mounted) return;
+        setUser(currentUser);
+        try {
+          window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ user: currentUser }));
+        } catch {}
       })
       .catch((error: unknown) => {
-        if (mounted) {
-          if (error instanceof ApiError && error.status === 401) {
-            clearSession();
-          } else if (error instanceof ApiError && error.status !== 0) {
-            console.error('Could not restore the saved session', error);
-          }
-        }
+        if (!mounted) return;
+        if (error instanceof ApiError && error.status === 401) clearSession();
+        else console.error('Could not restore the saved session', error);
       })
       .finally(() => {
         if (mounted) setLoading(false);
@@ -105,49 +90,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   const login = useCallback(async (username: string, password: string) => {
+    const result = await api<{ user: SafeUser; expiresAt: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+    setUser(result.user);
     try {
-      const result = await api<{ user: SafeUser; expiresAt: string }>('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ username, password }),
-      });
-      await cacheOfflineCredential(result.user, password);
-      setUser(result.user);
-      setOffline(false);
-      try {
-        window.localStorage.setItem(
-          SESSION_STORAGE_KEY,
-          JSON.stringify({ user: result.user, offline: false }),
-        );
-      } catch {}
-      return;
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.status !== 0) throw error;
-      const offlineUser = await verifyOfflineCredential(username, password);
-      if (!offlineUser) {
-        throw new Error(
-          'Cannot reach the CHRISTO CAFE server on this computer, and this account has not been saved for offline sign-in yet. Start the application and sign in once while the local server is running. An internet connection is not required.',
-        );
-      }
-      setUser(offlineUser);
-      setOffline(true);
-      try {
-        window.localStorage.setItem(
-          SESSION_STORAGE_KEY,
-          JSON.stringify({ user: offlineUser, offline: true }),
-        );
-      } catch {}
-    }
+      window.sessionStorage.removeItem(IDLE_LOGOUT_KEY);
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ user: result.user }));
+    } catch {}
   }, []);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (reason?: 'idle') => {
     try {
       await api<void>('/auth/logout', { method: 'POST' });
     } catch (error) {
-      if (error instanceof ApiError && error.status === 0) {
-        // Offline or network unreachable: proceed with local logout
-      } else {
-        throw error;
-      }
+      // An expired session or a stopped server still ends the session on this screen.
+      if (!(error instanceof ApiError) || (error.status !== 0 && error.status !== 401)) throw error;
+    }
+    if (reason === 'idle') {
+      try { window.sessionStorage.setItem(IDLE_LOGOUT_KEY, '1'); } catch {}
     }
     clearSession();
     if (typeof BroadcastChannel !== 'undefined') {
@@ -164,8 +126,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   const value = useMemo(
-    () => ({ user, offline, loading, login, logout }),
-    [user, offline, loading, login, logout],
+    () => ({ user, loading, login, logout }),
+    [user, loading, login, logout],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

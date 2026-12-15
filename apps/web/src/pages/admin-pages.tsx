@@ -305,7 +305,7 @@ export function ProductsPage() {
                 })}
               </div>
             </div>
-            <p className="text-[11px] text-cafe-muted">Gross profit is only calculated for products with a recipe or a direct stock item whose stock has a unit price. Products without cost data are flagged in reports and never counted as profit.</p>
+            <p className="text-[11px] text-cafe-muted">The cost of a sale comes from the product's recipe or direct stock item (with a purchase price). A product without a cost still counts in gross profit at the full price it was sold for.</p>
             <Button type="submit" disabled={busy || products.isLoading || inventory.isLoading}><Save size={16} />{busy ? 'Saving…' : selected ? 'Save changes' : 'Create product'}</Button>
           </form>
         </Card>

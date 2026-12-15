@@ -1,51 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { enqueueEvent, type LocalShift, type OutboxEntry } from './offline-db';
-import { closeShift, completeSale, openShift } from './business-actions';
+import { closeShift, completeSale, newSaleAttempt, openShift } from './business-actions';
+import { api } from './api';
 
-const database = vi.hoisted(() => {
-  const shifts = new Map<string, LocalShift>();
-  const outbox = new Map<string, OutboxEntry>();
-  const shiftsTable = {
-    filter: vi.fn((predicate: (shift: LocalShift) => boolean) => ({
-      first: vi.fn(async () => [...shifts.values()].find(predicate)),
-    })),
-    add: vi.fn(async (shift: LocalShift) => {
-      shifts.set(shift.id, shift);
-    }),
-    get: vi.fn(async (id: string) => shifts.get(id)),
-    update: vi.fn(async (id: string, changes: Partial<LocalShift>) => {
-      const shift = shifts.get(id);
-      if (!shift) return 0;
-      shifts.set(id, { ...shift, ...changes });
-      return 1;
-    }),
-  };
-  const outboxTable = {
-    add: vi.fn(async (entry: OutboxEntry) => {
-      outbox.set(entry.eventId, entry);
-    }),
-  };
-  return {
-    shifts,
-    outbox,
-    localDb: {
-      shifts: shiftsTable,
-      outbox: outboxTable,
-      transaction: vi.fn(async (
-        _mode: string,
-        _outbox: typeof outboxTable,
-        _shifts: typeof shiftsTable,
-        callback: () => Promise<unknown>,
-      ) => callback()),
-    },
-  };
-});
-
-vi.mock('./offline-db', () => ({
-  localDb: database.localDb,
-  enqueueEvent: vi.fn(),
-  scheduleBackgroundSync: vi.fn().mockResolvedValue(undefined),
-}));
+vi.mock('./api', () => ({ api: vi.fn() }));
 
 const cashier = {
   id: '2eb7b6df-d2d8-4e4c-a3c1-469b310b58d0',
@@ -54,112 +11,89 @@ const cashier = {
   role: 'CASHIER' as const,
 };
 
-describe('offline shift operations', () => {
-  beforeEach(() => {
-    database.shifts.clear();
-    database.outbox.clear();
-    vi.clearAllMocks();
+type SentEvent = { eventId: string; type: string; occurredAt: string; payload: Record<string, unknown> };
+function sentEvents(): SentEvent[] {
+  return vi.mocked(api).mock.calls.map(([, options]) => (JSON.parse(String(options?.body)) as { events: SentEvent[] }).events[0]!);
+}
+
+function answer(result: { status: 'SYNCED' | 'CONFLICT'; message?: string; receiptNumber?: number }) {
+  vi.mocked(api).mockImplementation(async (_path, options) => {
+    const { events } = JSON.parse(String(options?.body)) as { events: SentEvent[] };
+    return { results: [{ eventId: events[0]!.eventId, ...result }] };
+  });
+}
+
+beforeEach(() => {
+  vi.mocked(api).mockReset();
+});
+
+describe('shift records are saved directly on the server', () => {
+  it('sends the opening cash and returns the new shift id', async () => {
+    answer({ status: 'SYNCED' });
+
+    const id = await openShift(cashier, 12550);
+
+    const [event] = sentEvents();
+    expect(api).toHaveBeenCalledWith('/sync', expect.objectContaining({ method: 'POST' }));
+    expect(event).toMatchObject({ type: 'SHIFT_OPEN', payload: { id, openingCashMinor: 12550, openingNote: 'Opening cash: 125.50 EGP' } });
   });
 
-  it('persists only one open shift when repeated', async () => {
-    await openShift(cashier);
+  it('reports the server refusal instead of pretending the shift was closed', async () => {
+    answer({ status: 'CONFLICT', message: 'This shift is already closed' });
 
-    await expect(openShift(cashier)).rejects.toThrow('A shift is already open on this device');
-
-    expect(database.shifts.size).toBe(1);
-    expect(database.outbox.size).toBe(1);
-    const event = [...database.outbox.values()][0]!.event;
-    expect(event.actorId).toBe(cashier.id);
-    expect(event.payload.id).toBe([...database.shifts.keys()][0]);
-    expect(event.payload).toEqual(expect.objectContaining({
-      openingCashMinor: 0,
-      openingNote: 'Opening cash: 0.00 EGP',
-    }));
-  });
-
-  it('queues and stores the numeric opening cash amount', async () => {
-    const shift = await openShift(cashier, 12550);
-    const event = [...database.outbox.values()][0]!.event;
-
-    expect(shift.openingCashMinor).toBe(12550);
-    expect(event.type).toBe('SHIFT_OPEN');
-    if (event.type === 'SHIFT_OPEN') {
-      expect(event.payload.openingCashMinor).toBe(12550);
-    }
-  });
-
-  it('persists a single close and rejects another close from a stale shift snapshot', async () => {
-    const shift = await openShift(cashier);
-
-    await closeShift(cashier, shift);
-    await expect(closeShift(cashier, shift)).rejects.toThrow('This shift is already closed');
-
-    expect(database.shifts.get(shift.id)?.closedAt).not.toBeNull();
-    expect([...database.outbox.values()].filter((entry) => entry.event.type === 'SHIFT_CLOSE')).toHaveLength(1);
-  });
-
-  it('allows a new shift after closing one whose opening is still pending sync', async () => {
-    const first = await openShift(cashier);
-    await closeShift(cashier, first);
-
-    const second = await openShift(cashier);
-
-    expect(second.id).not.toBe(first.id);
-    expect(database.shifts.size).toBe(2);
+    await expect(closeShift(cashier, 'shift-id')).rejects.toThrow('This shift is already closed');
+    expect(sentEvents()[0]).toMatchObject({ type: 'SHIFT_CLOSE', payload: { id: 'shift-id' } });
   });
 });
 
-describe('offline sale details', () => {
-  const product = {
-    id: 'product-id',
-    name: 'Coffee',
-    sku: null,
-    description: null,
-    basePriceMinor: 1250,
-    category: null,
-    options: [],
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+describe('sales', () => {
+  const product = { id: 'product-id', name: 'Coffee', sku: null, description: null, basePriceMinor: 1250, category: null, options: [] };
+  const cart = [{ product, optionId: null, optionName: null, unitPriceMinor: 1250, quantity: 2 }];
 
   it.each([
     ['CASH', 'Ahmed'],
-    ['INSTAPAY', 'Ahmed'],
-    ['CASH', ''],
-  ] as const)('saves payment %s and optional customer name %s to the local sale and sync event', async (method, name) => {
-    const sale = await completeSale(cashier, 'shift-id', method, [{
-      product,
-      optionId: null,
-      optionName: null,
-      unitPriceMinor: 1250,
-      quantity: 1,
-    }], name);
+    ['INSTAPAY', ''],
+  ] as const)('records payment %s with customer name "%s" and returns the server receipt number', async (method, name) => {
+    answer({ status: 'SYNCED', receiptNumber: 42 });
 
-    expect(sale.paymentMethod).toBe(method);
-    expect(sale.customerName).toBe(name || null);
-    expect(sale.totalMinor).toBe(1250);
-    expect(vi.mocked(enqueueEvent)).toHaveBeenCalledWith(
-      cashier.id,
-      expect.objectContaining({
-        type: 'SALE',
-        payload: expect.objectContaining({
-          paymentMethod: method,
-          customerName: name || null,
-        }),
-      }),
-      sale,
-    );
+    const sale = await completeSale(cashier, { id: 'shift-id', shiftNumber: 7 }, method, cart, { customerName: name, tableNumber: 4 });
+
+    expect(sale).toMatchObject({ receiptNumber: 42, paymentMethod: method, customerName: name || null, tableNumber: 4, totalMinor: 2500, shiftNumber: 7 });
+    expect(sentEvents()[0]!.payload).toMatchObject({
+      shiftId: 'shift-id',
+      paymentMethod: method,
+      customerName: name || null,
+      tableNumber: 4,
+      heldOrderId: null,
+      lines: [{ productId: 'product-id', quantity: '2', cachedUnitPriceMinor: 1250 }],
+    });
+  });
+
+  it('pays an open bill by sending its id with the sale', async () => {
+    answer({ status: 'SYNCED', receiptNumber: 3 });
+    await completeSale(cashier, { id: 'shift-id' }, 'CASH', cart, { heldOrderId: '6f1f8a52-5f7a-4f43-9f73-2f2d3c1f8e11' });
+    expect(sentEvents()[0]!.payload.heldOrderId).toBe('6f1f8a52-5f7a-4f43-9f73-2f2d3c1f8e11');
+  });
+
+  it('reuses the same ids when a failed sale is retried, so it is never recorded twice', async () => {
+    const attempt = newSaleAttempt();
+    vi.mocked(api).mockRejectedValueOnce(new Error('Cannot reach the server'));
+    await expect(completeSale(cashier, { id: 'shift-id' }, 'CASH', cart, {}, attempt)).rejects.toThrow('Cannot reach the server');
+    answer({ status: 'SYNCED', receiptNumber: 9 });
+    await completeSale(cashier, { id: 'shift-id' }, 'CASH', cart, {}, attempt);
+
+    const [first, second] = sentEvents();
+    expect(second!.eventId).toBe(first!.eventId);
+    expect(second!.payload.id).toBe(first!.payload.id);
+  });
+
+  it('keeps the cart when the server refuses the sale', async () => {
+    answer({ status: 'CONFLICT', message: 'This bill was already paid' });
+    await expect(completeSale(cashier, { id: 'shift-id' }, 'CASH', cart)).rejects.toThrow('This bill was already paid');
   });
 
   it('rejects a sale without a payment method', async () => {
-    await expect(completeSale(cashier, 'shift-id', '' as 'CASH', [{
-      product,
-      optionId: null,
-      optionName: null,
-      unitPriceMinor: 1250,
-      quantity: 1,
-    }])).rejects.toThrow('Select a payment method');
+    await expect(completeSale(cashier, { id: 'shift-id' }, '' as 'CASH', cart)).rejects.toThrow('Select a payment method');
+    expect(api).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -10,6 +10,7 @@ import {
   LogOut,
   Package,
   ReceiptText,
+  Settings,
   ShoppingBasket,
   Users,
   Wallet,
@@ -18,14 +19,13 @@ import {
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../auth/auth-context';
-import { api, ApiError } from '../lib/api';
-import { isServerReachable, useServerReachable } from '../lib/connectivity';
+import { api } from '../lib/api';
+import { useServerReachable } from '../lib/connectivity';
 import { businessQueryKeys } from '../lib/business-query-cache';
-import { localDb } from '../lib/offline-db';
-import { useSync } from '../sync/sync-context';
-import { Badge, Button, ErrorMessage } from './ui';
+import { Badge, ErrorMessage } from './ui';
 import { ConfirmShiftLogoutDialog } from './shift-session-dialogs';
-import { t, tError } from '../lib/i18n';
+import { AdminIdleLogout, ClockWarningBanner, LegacyRecordsSender, useCrossTabRefresh } from './session-watchers';
+import { t } from '../lib/i18n';
 
 type ActiveShift = {
   id: string;
@@ -47,13 +47,14 @@ const navigation = [
   { to: '/inventory', label: 'Inventory', icon: Boxes, admin: true },
   { to: '/suppliers', label: 'Suppliers & purchases', icon: ClipboardList, admin: true },
   { to: '/users', label: 'User management', icon: Users, admin: true },
+  { to: '/settings', label: 'Settings', icon: Settings, admin: true },
 ];
 
 export function AppShell() {
-  const { user, offline, logout } = useAuth();
-  const { pendingCount, syncing, syncMessage, flush } = useSync();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
   const online = useServerReachable();
+  useCrossTabRefresh();
   const [shiftLogoutRequired, setShiftLogoutRequired] = useState(false);
   const [logoutReminder, setLogoutReminder] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
@@ -65,40 +66,13 @@ export function AppShell() {
 
   const shiftQuery = useQuery({
     queryKey: [...businessQueryKeys.currentShift, user?.id],
-    queryFn: async (): Promise<ActiveShift | null> => {
-      if (isServerReachable()) {
-        try {
-          const remote = await api<ActiveShift | null>('/shifts/current');
-          if (remote) {
-            const local = await localDb.shifts.get(remote.id);
-            if (local?.closedAt && local.syncState !== 'SYNCED') return null;
-            return remote;
-          }
-        } catch (error) {
-          if (error instanceof ApiError && error.status !== 0 && error.status !== 404) {
-            throw new Error('Could not load the active shift');
-          }
-        }
-      }
-      if (!user) return null;
-      const local = await localDb.shifts
-        .where('userId')
-        .equals(user.id)
-        .filter((shift) => shift.closedAt === null)
-        .first();
-      return local
-        ? {
-            id: local.id,
-            shiftName: local.displayName,
-            openedAt: local.openedAt,
-            closedAt: local.closedAt,
-            openedBy: local.userId,
-            shiftNumber: local.shiftNumber,
-          }
-        : null;
-    },
+    queryFn: () => api<ActiveShift | null>('/shifts/current'),
     enabled: Boolean(user),
   });
+
+  const signOutIdle = useCallback(() => {
+    void logout('idle').then(() => navigate('/login', { replace: true })).catch(() => undefined);
+  }, [logout, navigate]);
 
   async function signOut(): Promise<void> {
     setLogoutBusy(true);
@@ -151,15 +125,8 @@ export function AppShell() {
             </div>
             <div className="mt-2 flex items-center gap-2 text-[11px] text-cafe-muted">
               {online ? <Wifi size={13} /> : <WifiOff size={13} />}
-              {syncing
-                ? t('Synchronizing saved records…')
-                : pendingCount === 1 ? t('1 record waiting') : t('{count} records waiting', { count: pendingCount })}
+              {online ? t('Every sale is saved directly to the accounts.') : t('Start CHRISTO CAFE with its shortcut; sales cannot be saved until it answers.')}
             </div>
-            {pendingCount > 0 && online && (
-              <Button variant="ghost" size="sm" className="mt-2 w-full" onClick={() => void flush()}>
-                {t('Sync now')}
-              </Button>
-            )}
             {logoutReminder && (
               <div role="status" className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold leading-5 text-amber-900">
                 {t('Your shift is closed. Log out before leaving this register or handing it to another cashier.')}
@@ -197,10 +164,9 @@ export function AppShell() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {offline && <Badge tone="warning">{t('Offline sign-in')}</Badge>}
-            <Badge tone={online ? 'success' : 'warning'}>
+            <Badge tone={online ? 'success' : 'danger'}>
               {online ? <Wifi size={12} /> : <WifiOff size={12} />}
-              {syncing ? t('Syncing') : online ? t('Connected') : t('Server not responding')}
+              {online ? t('Connected') : t('Server not responding')}
             </Badge>
             <button onClick={() => void signOut()} className="rounded-xl p-2 text-cafe-muted hover:bg-white lg:hidden" aria-label={t('Sign out')}>
               <LogOut size={17} />
@@ -224,12 +190,12 @@ export function AppShell() {
             </NavLink>
           ))}
         </nav>
-        {syncMessage && (
-          <div className="mx-5 mt-4 flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 lg:mx-8">
-            <span>{tError(syncMessage)}</span>
-            <button onClick={() => void flush()} className="ms-3 font-bold underline">{t('Retry')}</button>
+        {!online && (
+          <div role="alert" className="mx-5 mt-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900 lg:mx-8">
+            {t('The CHRISTO CAFE server on this computer is not responding. Nothing can be saved until it is running again: start CHRISTO CAFE with its desktop shortcut.')}
           </div>
         )}
+        <ClockWarningBanner />
         {logoutError && !shiftLogoutRequired && (
           <div className="mx-5 mt-4 lg:mx-8"><ErrorMessage>{logoutError}</ErrorMessage></div>
         )}
@@ -237,7 +203,6 @@ export function AppShell() {
           <Outlet context={{
             activeShift: shiftQuery.data ?? null,
             refreshShift: shiftQuery.refetch,
-            pendingCount,
             onShiftClosed: () => {
               setShiftLogoutRequired(true);
               setLogoutReminder(false);
@@ -250,6 +215,8 @@ export function AppShell() {
           {t('CHRISTO CAFE · EGP')}
         </footer>
       </div>
+      {user && <AdminIdleLogout user={user} onIdle={signOutIdle} />}
+      {user && <LegacyRecordsSender user={user} />}
       {shiftLogoutRequired && (
         <ConfirmShiftLogoutDialog
           busy={logoutBusy}

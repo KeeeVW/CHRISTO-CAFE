@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import { loginSchema } from '@christo-cafe/contracts';
-import { ArrowRight, Coffee, WifiOff } from 'lucide-react';
+import { ArrowRight, Clock3, Coffee, WifiOff } from 'lucide-react';
 import { z } from 'zod';
-import { useAuth } from './auth-context';
+import { IDLE_LOGOUT_KEY, useAuth } from './auth-context';
 import { useServerReachable } from '../lib/connectivity';
 import { Button, ErrorMessage, Field, Input } from '../components/ui';
 
@@ -15,6 +15,9 @@ export function LoginPage() {
   const serverReachable = useServerReachable();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [idleSignedOut] = useState(() => {
+    try { return window.sessionStorage.getItem(IDLE_LOGOUT_KEY) === '1'; } catch { return false; }
+  });
   const form = useForm<LoginValues>({ resolver: zodResolver(loginSchema) });
 
   async function submit(values: LoginValues): Promise<void> {
@@ -46,7 +49,7 @@ export function LoginPage() {
           <h1 className="font-display text-3xl font-semibold text-cafe-ink">Sign in to your workspace</h1>
           <p lang="ar" dir="rtl" className="mt-1 text-right text-lg font-semibold text-cafe-leaf">سجّل دخولك بحسابك</p>
           <p className="mt-3 text-sm leading-6 text-cafe-muted">
-            Use your cashier or administrator account. No internet connection is needed.
+            Use your cashier or administrator account. Everything is saved on this computer; no internet connection is needed.
           </p>
           <form className="mt-8 space-y-5" onSubmit={form.handleSubmit(submit)}>
             <Field label="Username · اسم المستخدم" error={form.formState.errors.username?.message}>
@@ -55,13 +58,19 @@ export function LoginPage() {
             <Field label="Password · كلمة السر" error={form.formState.errors.password?.message}>
               <Input type="password" autoComplete="current-password" {...form.register('password')} />
             </Field>
+            {idleSignedOut && !error && (
+              <div role="status" className="flex items-start gap-2 rounded-xl bg-cafe-cream p-3 text-xs leading-5 text-cafe-ink ring-1 ring-cafe-sand">
+                <Clock3 size={16} className="mt-0.5 shrink-0" />
+                <span>The administrator account was signed out after 10 minutes without activity. Sign in again to continue.</span>
+              </div>
+            )}
             {error && <ErrorMessage>{error}</ErrorMessage>}
             {!serverReachable && (
               <div role="status" className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-900">
                 <WifiOff size={16} className="mt-0.5 shrink-0" />
                 <span>
-                  The CHRISTO CAFE server on this computer is not responding. Accounts that signed in here before can still sign in and record work, which is saved and synchronized when the server is back.
-                  <span lang="ar" dir="rtl" className="mt-1 block text-right">السيرفر مش بيرد. الحسابات اللي دخلت على الجهاز ده قبل كده تقدر تدخل وتشتغل، والبيانات هتتبعت لما السيرفر يرجع.</span>
+                  The CHRISTO CAFE server on this computer is not responding. Start CHRISTO CAFE with its desktop shortcut, then sign in.
+                  <span lang="ar" dir="rtl" className="mt-1 block text-right">السيرفر مش شغال. شغّل CHRISTO CAFE من الأيقونة اللي على سطح المكتب وبعدين سجّل دخول.</span>
                 </span>
               </div>
             )}

@@ -6,7 +6,9 @@ Project documents: [audit](./PROJECT_AUDIT.md) · [architecture](./PROJECT_ARCHI
 
 Version 2: [changelog](./V2_CHANGELOG.md) · [implementation report](./V2_IMPLEMENTATION_REPORT.md) · [test report](./V2_TEST_REPORT.md).
 
-CHRISTO CAFE is a local point-of-sale and cafe operations app with cashier sales, shifts (Morning/Night), expenses, product and recipe setup, inventory, suppliers, purchases, analytics and reporting. Administrator screens are in English; cashier screens are in Egyptian Arabic (right-to-left). The returns workflow was removed in V2; historical return records are kept. Its React PWA supports locally queued cashier activity and later synchronization. The NestJS API uses PostgreSQL through Prisma.
+Version 3: [changelog](./V3_CHANGELOG.md).
+
+CHRISTO CAFE is a local point-of-sale and cafe operations app with cashier sales, shifts (Morning/Night), expenses, product and recipe setup, inventory, suppliers, purchases, analytics and reporting. Administrator screens are in English; cashier screens are in Egyptian Arabic (right-to-left). The returns workflow was removed in V2; historical return records are kept. Since V3 the app is local-only: every sale, shift and expense is saved directly to the local server and database the moment it happens (there is no offline queue or offline sign-in). The React web app talks to a NestJS API that uses PostgreSQL through Prisma.
 
 ## Windows deployment
 
@@ -31,10 +33,10 @@ corepack pnpm build
 
 Then run `Start-ChristoCafe.ps1` (or `start.bat`): it checks the local database and the build, starts the API and web server (reusing them if already healthy), verifies health and opens the app. It never builds or downloads anything. `corepack pnpm dev` runs the development servers instead. `scripts\Setup-ChristoCafe.ps1 -Offline` uses only the local pnpm store.
 
-## Data safety and offline sign-in
+## Data safety
 
-Backups include a custom-format PostgreSQL dump and CSV/XLSX exports. Create and verify them with the scripts in `scripts\`; store a second copy separately. The offline deployment guide explains restoring to a new database and, only after verification, activating it without overwriting the former database.
+The backup folder holds `Database\<run>\` (a custom-format PostgreSQL dump plus `manifest.json` with SHA-256 and row counts) and `Excel\CHRISTO-CAFE-YYYY-MM.xlsx` (one Arabic workbook per business month, rewritten on every backup). Create and verify backups with the scripts in `scripts\`; store a second copy separately (or set `CHRISTO_CAFE_BACKUP_MIRROR_DIR`). The offline deployment guide explains restoring to a new database and, only after verification, activating it without overwriting the former database.
 
-Offline sign-in requires the account (including an administrator account) to have completed the application's supported credential setup on that device. Unsynchronized records are held in browser IndexedDB and are not included in PostgreSQL backups; synchronize or otherwise reconcile them before moving devices or clearing browser data.
+The server must be running to sell or sign in. Administrator sessions end after 10 minutes without activity (`ADMIN_IDLE_MINUTES`).
 
 The database schema and migration history remain in `apps\api\prisma`. See [development setup](./DEVELOPMENT_SETUP.md) for source development and [production deployment](./PRODUCTION_DEPLOYMENT.md) for installed operations.
