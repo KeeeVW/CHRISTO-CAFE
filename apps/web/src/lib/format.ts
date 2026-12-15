@@ -78,12 +78,6 @@ export function money(amountMinor: number): string {
   return (getLocale() === 'ar' ? arabicCurrency : currency).format(amountMinor / 100);
 }
 
-/** Amount with sign, e.g. "+EGP 12.00" / "−EGP 3.00" (for changes and outgoing money). */
-export function signedMoney(amountMinor: number): string {
-  if (amountMinor === 0) return money(0);
-  return `${amountMinor > 0 ? '+' : '−'}${money(Math.abs(amountMinor))}`;
-}
-
 export function numberText(value: number, maximumFractionDigits = 2): string {
   return new Intl.NumberFormat(intlLocale(), { maximumFractionDigits }).format(value);
 }

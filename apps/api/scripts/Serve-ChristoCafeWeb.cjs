@@ -90,7 +90,7 @@ function serveFile(request, response, filePath) {
   const extension = path.extname(filePath).toLowerCase();
   const name = path.basename(filePath);
   const revalidate = extension === '.html' || extension === '.webmanifest'
-    || ['sw.js', 'dev-sw.js', 'sw-custom.js'].includes(name) || name.startsWith('workbox-');
+    || name === 'sw.js';
   response.writeHead(200, {
     ...securityHeaders,
     'content-type': mimeTypes[extension] ?? 'application/octet-stream',

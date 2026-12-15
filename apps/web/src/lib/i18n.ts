@@ -533,5 +533,3 @@ const AR: Record<string, string> = {
   'The record was not saved.': 'متسجلش.',
   'Your session has expired': 'الجلسة خلصت. سجّل دخول تاني.',
 };
-
-export const arabicDictionary: Readonly<Record<string, string>> = AR;

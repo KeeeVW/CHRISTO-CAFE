@@ -1,5 +1,5 @@
 # Shared runtime helpers for the CHRISTO CAFE launcher scripts
-# (Start-, Stop-, Check- and Restart-ChristoCafe.ps1 in the project root).
+# (Start-ChristoCafe.ps1 and Stop-ChristoCafe.ps1 in the project root).
 #
 # A process is treated as belonging to CHRISTO CAFE only when it is node.exe
 # running one of this project's own entry files (matched by full path). Nothing

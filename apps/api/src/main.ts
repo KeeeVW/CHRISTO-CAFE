@@ -38,7 +38,7 @@ bootstrap().catch((error: unknown) => {
   if (error && typeof error === 'object' && 'code' in error && error.code === 'EADDRINUSE') {
     console.error(
       `API startup failed: port ${process.env.API_PORT ?? 3100} is already in use. ` +
-        'Run Check-ChristoCafe.ps1 to see which process owns it.',
+        'Stop the process that owns it (Stop-ChristoCafe.ps1) and try again.',
     );
   } else {
     console.error('API startup failed:', error);

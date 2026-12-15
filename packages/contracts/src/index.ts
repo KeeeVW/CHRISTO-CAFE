@@ -186,29 +186,6 @@ export const updateUserSchema = z.object({
   role: z.enum(['ADMIN', 'CASHIER']).optional(),
 }).refine((value) => Object.keys(value).length > 0, 'Provide at least one user field to update');
 
-export const adminReturnsQuerySchema = z.object({
-  reason: z.string().trim().max(500).optional(),
-  minAmountMinor: z.coerce.number().int().nonnegative().optional(),
-  maxAmountMinor: z.coerce.number().int().nonnegative().optional(),
-  amountMinor: z.coerce.number().int().nonnegative().optional(),
-  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
-  shiftId: uuid.optional(),
-  userId: uuid.optional(),
-  receiptNumber: z.coerce.number().int().positive().optional(),
-  saleReference: uuid.optional(),
-  productName: z.string().trim().max(160).optional(),
-  page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(25),
-}).refine((value) => value.minAmountMinor === undefined || value.maxAmountMinor === undefined || value.minAmountMinor <= value.maxAmountMinor, {
-  message: 'Minimum amount must not exceed maximum amount',
-  path: ['maxAmountMinor'],
-}).refine((value) => value.amountMinor === undefined || (value.minAmountMinor === undefined && value.maxAmountMinor === undefined), {
-  message: 'Use exact amount or a minimum/maximum range, not both',
-  path: ['amountMinor'],
-});
-
 export const resetBusinessDataSchema = z.object({
   password: z.string().min(1).max(200),
   confirmation: z.literal('RESET BUSINESS DATA'),
@@ -411,19 +388,13 @@ export const testPrintSchema = receiptRasterSchema.extend({
   openDrawer: z.boolean().default(false),
 });
 
-export type HeldOrderInput = z.infer<typeof heldOrderSchema>;
 export type HeldOrderLine = z.infer<typeof heldOrderLineSchema>;
 export type AppSettings = z.infer<typeof settingsSchema>;
 export type ReceiptPrintRequest = z.infer<typeof receiptPrintSchema>;
 export type TestPrintRequest = z.infer<typeof testPrintSchema>;
 export type SyncEvent = z.infer<typeof syncEventSchema>;
 export type AnalyticsQuery = z.infer<typeof analyticsQuerySchema>;
-export type ExpensesQuery = z.infer<typeof expensesQuerySchema>;
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
-export type SyncRequest = z.infer<typeof syncRequestSchema>;
-export type CreateProduct = z.infer<typeof createProductSchema>;
-export type PurchaseReceipt = z.infer<typeof purchaseReceiptSchema>;
-export type AdminReturnsQuery = z.infer<typeof adminReturnsQuerySchema>;
 export type SafeUser = {
   id: string;
   username: string;

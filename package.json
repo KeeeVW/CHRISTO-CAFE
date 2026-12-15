@@ -12,8 +12,7 @@
     "db:bootstrap": "corepack pnpm --filter @christo-cafe/api bootstrap",
     "test:e2e": "corepack pnpm --filter @christo-cafe/api test:e2e",
     "start": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File Start-ChristoCafe.ps1",
-    "stop": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File Stop-ChristoCafe.ps1",
-    "check": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File Check-ChristoCafe.ps1"
+    "stop": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File Stop-ChristoCafe.ps1"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",

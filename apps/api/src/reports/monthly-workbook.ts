@@ -368,7 +368,7 @@ export async function buildMonthlyWorkbook(db: Db, month: string, now = new Date
     current.amount += expense.amountMinor;
     byCategory.set(name, current);
   }
-  let next = writeTable(expensesSheet, 4, [
+  const next = writeTable(expensesSheet, 4, [
     { header: 'نوع المصروف', width: 22 }, { header: 'العدد', width: 9 }, { header: 'المبلغ', width: 14, format: 'money' },
     { header: 'النسبة من المصروفات', width: 16, format: 'percent' },
   ], [...byCategory.entries()].sort((a, b) => b[1].amount - a[1].amount).map(([name, value]) => [
