@@ -13,6 +13,7 @@ import { AppController } from './app.controller';
 import { PrismaModule } from './prisma/prisma.module';
 import { PrintingController } from './printing/printing.controller';
 import { PrinterService } from './printing/printer.service';
+import { SetupController } from './setup/setup.controller';
 
 // The frontend is served by the local web server on port 5800
 // (apps/api/scripts/Serve-ChristoCafeWeb.cjs), which proxies /api to this API.
@@ -35,7 +36,7 @@ import { PrinterService } from './printing/printer.service';
     PrismaModule,
     AuthModule,
   ],
-  controllers: [AppController, BusinessController, PrintingController],
+  controllers: [AppController, BusinessController, PrintingController, SetupController],
   providers: [
     BusinessService,
     AnalyticsService,
