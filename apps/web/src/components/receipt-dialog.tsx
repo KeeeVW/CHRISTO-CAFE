@@ -296,10 +296,10 @@ function ReceiptContent({
       <div className="space-y-2">
         {sale.lines.map((line, index) => (
           <div key={`${line.productId}-${line.optionId}-${index}`} className="break-inside-avoid">
-            <div className="break-words font-semibold">
+            <div className="receipt-item-name break-words font-bold">
               <bdi>{line.productName}{line.optionName ? ` · ${line.optionName}` : ''}</bdi>
             </div>
-            <div className="flex justify-between gap-2 text-[10px]">
+            <div className="receipt-item-line flex justify-between gap-2">
               <span>{numberText(line.quantity)} × {money(line.unitPriceMinor)}</span>
               <span>{money(line.lineTotalMinor)}</span>
             </div>

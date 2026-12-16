@@ -68,6 +68,9 @@ html[dir="rtl"] .tracking-\[0\.18em\] { letter-spacing: 0; }
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
+/* The ordered items are the part people read: larger than the rest of the receipt. */
+.receipt-content .receipt-item-name { font-size: 1.4em; line-height: 1.25; }
+.receipt-content .receipt-item-line { font-size: 1.2em; }
 
 /* Printable width of an 80 mm / 58 mm roll; the length is set to the receipt's own when printing. */
 @page receipt80 {
