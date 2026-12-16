@@ -113,6 +113,38 @@ describe('saved receipt actions', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('prints a just-completed sale by itself exactly once, as a single receipt page', async () => {
+    const print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    const sale = { ...savedSale, id: 'auto-print-sale' };
+    const first = render(<ReceiptDialog sale={sale} purpose="sale-complete" autoPrint onClose={vi.fn()} />);
+
+    await waitFor(() => expect(print).toHaveBeenCalledOnce());
+    expect(document.getElementById('receipt-page-size')?.textContent).toMatch(/@page \{ size: 72mm (7[3-9]|[89]\d|\d{3})mm; margin: 1mm; \}\n@page receipt80 \{ size: 72mm \d+mm; margin: 1mm; \}/);
+    // The printable copy lives directly in <body>, outside the app and the dialog overlay.
+    expect(document.getElementById('receipt-print')?.parentElement).toBe(document.body);
+
+    // Opening the same sale again never prints it again by itself; only "Print" does.
+    first.unmount();
+    expect(document.getElementById('receipt-page-size')).toBeNull();
+    render(<ReceiptDialog sale={sale} purpose="sale-complete" autoPrint onClose={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Print' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(print).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Print' }));
+    expect(print).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not print by itself through the browser when a receipt printer is chosen in Settings', async () => {
+    printerName = 'XP-80C';
+    const print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    render(<ReceiptDialog sale={{ ...savedSale, id: 'direct-sale' }} purpose="sale-complete" autoPrint onClose={vi.fn()} />);
+
+    await screen.findByText('Print sends the receipt straight to XP-80C and opens the cash drawer.');
+    expect(print).not.toHaveBeenCalled();
+    expect(requests.some((request) => request.url.endsWith('/print/receipt'))).toBe(false);
+  });
+
   it('prints straight to the chosen receipt printer, opens the drawer for a new sale and closes', async () => {
     printerName = 'XP-80C';
     const onClose = vi.fn();

@@ -651,7 +651,7 @@ export function PosPage() {
           onCancel={() => setConfirmShiftStart(false)}
         />
       )}
-      {lastSale && <ReceiptDialog sale={lastSale} purpose="sale-complete" initialError={lastSalePrintError} onClose={() => { setLastSale(null); setLastSalePrintError(null); }} />}
+      {lastSale && <ReceiptDialog sale={lastSale} purpose="sale-complete" autoPrint={!lastSalePrintError} initialError={lastSalePrintError} onClose={() => { setLastSale(null); setLastSalePrintError(null); }} />}
     </div>
   );
 }

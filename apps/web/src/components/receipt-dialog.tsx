@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Printer, X } from 'lucide-react';
 import type { AppSettings } from '@christo-cafe/contracts';
@@ -13,6 +14,46 @@ import { t, tError } from '../lib/i18n';
 
 type ReceiptWidth = '58' | '80';
 
+/** Sales whose receipt was already printed automatically: a sale prints by itself once, never again. */
+const autoPrintedSales = new Set<string>();
+
+const RECEIPT_PAGE_STYLE_ID = 'receipt-page-size';
+const PX_PER_MM = 96 / 25.4;
+
+/**
+ * The width the printer really prints on, in mm: an "80 mm" roll prints 72 mm, a "58 mm" roll 48 mm
+ * (the Xprinter driver's paper sizes are "80(72)mm" and "58(48)mm").
+ */
+const PRINTABLE_WIDTH_MM: Record<ReceiptWidth, number> = { '80': 72, '58': 48 };
+const PAGE_MARGIN_MM = 1;
+
+/**
+ * Sizes the printed page to the receipt itself: as wide as the printer prints and exactly as long
+ * as this order's receipt, so the browser sends one short page to the roll printer.
+ */
+function fitReceiptPage(width: ReceiptWidth): void {
+  const content = document.querySelector<HTMLElement>('#receipt-print .receipt-content');
+  const contentMm = content ? Math.ceil(content.getBoundingClientRect().height / PX_PER_MM) : 0;
+  const pageWidthMm = PRINTABLE_WIDTH_MM[width];
+  // The receipt plus its top and bottom margins and 2 mm for rounding. A page wider than it is long
+  // is printed sideways (landscape), so a short receipt is never shorter than the page is wide.
+  const pageHeightMm = Math.max(pageWidthMm + 1, contentMm + 2 * PAGE_MARGIN_MM + 2);
+  let style = document.getElementById(RECEIPT_PAGE_STYLE_ID);
+  if (!style) {
+    style = document.createElement('style');
+    style.id = RECEIPT_PAGE_STYLE_ID;
+    document.head.appendChild(style);
+  }
+  const page = `size: ${pageWidthMm}mm ${pageHeightMm}mm; margin: ${PAGE_MARGIN_MM}mm;`;
+  // Without an explicit size the browser uses the printer's default paper, which on a roll
+  // printer is metres long: the printer then keeps feeding paper after the receipt.
+  style.textContent = `@page { ${page} }\n@page receipt${width} { ${page} }`;
+}
+
+function removeReceiptPageSize(): void {
+  document.getElementById(RECEIPT_PAGE_STYLE_ID)?.remove();
+}
+
 function readReceiptWidth(): ReceiptWidth {
   return window.localStorage.getItem('christo-cafe-receipt-width') === '58' ? '58' : '80';
 }
@@ -22,12 +63,15 @@ export function ReceiptDialog({
   onClose,
   purpose = 'history',
   initialError = null,
+  autoPrint = false,
 }: {
   sale: SaleRecord;
   onClose: () => void;
   purpose?: 'sale-complete' | 'history';
   /** Shown when the automatic print after a sale failed. */
   initialError?: string | null;
+  /** Print once by itself as soon as it opens (a sale that was just completed). */
+  autoPrint?: boolean;
 }) {
   const [width, setWidth] = useState<ReceiptWidth>(readReceiptWidth);
   const [printing, setPrinting] = useState(false);
@@ -89,6 +133,7 @@ export function ReceiptDialog({
     };
     window.addEventListener('afterprint', finishPrinting, { once: true });
     try {
+      fitReceiptPage(width);
       window.print();
       setPrintMessage(printMode === 'kiosk'
         ? t('Print request sent to the configured Windows default printer. If no receipt comes out, check the printer and retry; the sale remains saved.')
@@ -100,6 +145,20 @@ export function ReceiptDialog({
         : t('The saved receipt could not be sent to the printer.'));
     }
   }
+
+  // The receipt's page size must not linger for other printouts (the shift and sales reports).
+  useEffect(() => removeReceiptPageSize, []);
+
+  // A completed sale prints its receipt once by itself; "Print" prints it again on request.
+  const settingsReady = settings.isSuccess || settings.isError;
+  useEffect(() => {
+    if (!autoPrint || !settingsReady || autoPrintedSales.has(sale.id)) return;
+    autoPrintedSales.add(sale.id);
+    // With a receipt printer chosen in Settings the sale screen already printed it directly.
+    if (directPrinter) return;
+    printReceipt();
+    // printReceipt reads the latest state; this runs once per sale.
+  }, [autoPrint, settingsReady, sale.id]);
 
   const receiptNumber = receiptNumberLabel(sale);
   const receiptClass = `receipt-content receipt-width-${width}`;
@@ -181,14 +240,18 @@ export function ReceiptDialog({
           )}
         </div>
       </section>
-      <div id="receipt-print" className="receipt-print-target print-only">
-        <ReceiptContent
-          className={`${receiptClass} font-mono text-black`}
-          sale={sale}
-          receiptNumber={receiptNumber}
-          cashier={cashier}
-        />
-      </div>
+      {/* Rendered straight into <body> so the printout holds only the receipt, on one page. */}
+      {createPortal(
+        <div id="receipt-print" className="receipt-print-target" aria-hidden="true">
+          <ReceiptContent
+            className={`${receiptClass} font-mono text-black`}
+            sale={sale}
+            receiptNumber={receiptNumber}
+            cashier={cashier}
+          />
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
