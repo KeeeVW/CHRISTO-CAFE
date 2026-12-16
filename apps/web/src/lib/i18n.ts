@@ -93,6 +93,8 @@ const AR: Record<string, string> = {
   'Sales history': 'سجل المبيعات',
   'Shift history': 'سجل الورديات',
   'Workspace': 'القائمة',
+  'Open menu': 'افتح القائمة',
+  'Close menu': 'اقفل القائمة',
   'Operations': 'إدارة الكافيه',
   'Local server': 'السيرفر المحلي',
   'Connected': 'متصل',

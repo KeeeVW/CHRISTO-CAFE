@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -8,6 +8,7 @@ import {
   FileBarChart2,
   History,
   LogOut,
+  Menu,
   Package,
   ReceiptText,
   Settings,
@@ -16,6 +17,7 @@ import {
   Wallet,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../auth/auth-context';
@@ -59,6 +61,17 @@ export function AppShell() {
   const [logoutReminder, setLogoutReminder] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  // Morning/Night shift (cashier) accounts get the side menu folded away, opened from the top bar,
+  // so the till has the whole screen. Administrators keep it always open.
+  const collapsibleMenu = user?.role !== 'ADMIN';
+  const [menuOpen, setMenuOpen] = useState(false);
+  const sidebarVisible = !collapsibleMenu || menuOpen;
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
   const allowedNavigation = useMemo(
     () => navigation.filter((item) => !item.admin || user?.role === 'ADMIN'),
     [user?.role],
@@ -89,13 +102,26 @@ export function AppShell() {
 
   return (
     <div className="min-h-screen bg-cafe-cream text-cafe-ink">
-      <aside className="fixed inset-y-0 start-0 z-30 hidden w-[252px] flex-col border-e border-cafe-sand bg-white lg:flex">
+      {collapsibleMenu && menuOpen && (
+        <div aria-hidden="true" onClick={() => setMenuOpen(false)} className="fixed inset-0 z-30 bg-cafe-ink/30" />
+      )}
+      <aside
+        id="side-menu"
+        className={`fixed inset-y-0 start-0 w-[252px] flex-col border-e border-cafe-sand bg-white ${
+          collapsibleMenu ? `z-40 shadow-xl ${menuOpen ? 'flex' : 'hidden'}` : 'z-30 hidden lg:flex'
+        }`}
+      >
         <div className="flex h-[82px] items-center gap-3 border-b border-cafe-sand px-6">
           <div className="grid h-10 w-10 place-items-center rounded-xl bg-cafe-ink text-cafe-cream"><Coffee size={20} /></div>
-          <div>
+          <div className="flex-1">
             <div className="font-display text-sm font-bold tracking-[0.12em]">CHRISTO CAFE</div>
             <div className="text-[10px] uppercase tracking-[0.16em] text-cafe-muted">{t('Operations')}</div>
           </div>
+          {collapsibleMenu && (
+            <button onClick={() => setMenuOpen(false)} aria-label={t('Close menu')} className="rounded-lg p-2 text-cafe-muted hover:bg-cafe-cream hover:text-cafe-ink">
+              <X size={18} />
+            </button>
+          )}
         </div>
         <div className="px-4 pt-5">
           <div className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-cafe-muted">{t('Workspace')}</div>
@@ -105,6 +131,7 @@ export function AppShell() {
                 key={to}
                 to={to}
                 end={to === '/'}
+                onClick={() => setMenuOpen(false)}
                 className={({ isActive }) =>
                   `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                     isActive ? 'bg-cafe-ink text-white shadow-sm' : 'text-cafe-muted hover:bg-cafe-cream hover:text-cafe-ink'
@@ -148,10 +175,23 @@ export function AppShell() {
         </div>
       </aside>
 
-      <div className="lg:ps-[252px]">
+      <div className={collapsibleMenu ? '' : 'lg:ps-[252px]'}>
         <header className="sticky top-0 z-20 flex min-h-[76px] items-center justify-between border-b border-cafe-sand bg-cafe-cream/95 px-5 backdrop-blur lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="lg:hidden"><Coffee size={22} /></div>
+            {collapsibleMenu ? (
+              <button
+                onClick={() => setMenuOpen((open) => !open)}
+                aria-label={sidebarVisible ? t('Close menu') : t('Open menu')}
+                aria-expanded={menuOpen}
+                aria-controls="side-menu"
+                className="flex items-center gap-2 rounded-xl border border-cafe-sand bg-white px-3 py-2 text-sm font-semibold text-cafe-ink hover:bg-cafe-cream"
+              >
+                <Menu size={18} />
+                {t('Workspace')}
+              </button>
+            ) : (
+              <div className="lg:hidden"><Coffee size={22} /></div>
+            )}
             <div>
               {shiftQuery.data && (
                 <div className="mt-1 flex items-center gap-2 text-sm font-semibold">
@@ -168,12 +208,12 @@ export function AppShell() {
               {online ? <Wifi size={12} /> : <WifiOff size={12} />}
               {online ? t('Connected') : t('Server not responding')}
             </Badge>
-            <button onClick={() => void signOut()} className="rounded-xl p-2 text-cafe-muted hover:bg-white lg:hidden" aria-label={t('Sign out')}>
+            <button onClick={() => void signOut()} className={`rounded-xl p-2 text-cafe-muted hover:bg-white ${collapsibleMenu ? '' : 'lg:hidden'}`} aria-label={t('Sign out')}>
               <LogOut size={17} />
             </button>
           </div>
         </header>
-        <nav aria-label={t('Workspace')} className="scrollbar-thin flex gap-1 overflow-x-auto border-b border-cafe-sand bg-white px-3 py-2 lg:hidden">
+        {!collapsibleMenu && <nav aria-label={t('Workspace')} className="scrollbar-thin flex gap-1 overflow-x-auto border-b border-cafe-sand bg-white px-3 py-2 lg:hidden">
           {allowedNavigation.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
@@ -189,7 +229,7 @@ export function AppShell() {
               {t(label)}
             </NavLink>
           ))}
-        </nav>
+        </nav>}
         {!online && (
           <div role="alert" className="mx-5 mt-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-900 lg:mx-8">
             {t('The CHRISTO CAFE server on this computer is not responding. Nothing can be saved until it is running again: start CHRISTO CAFE with its desktop shortcut.')}
